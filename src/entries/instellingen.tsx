@@ -26,10 +26,14 @@ function InstellingenPage() {
         userEmail={store.user?.email || null}
         isCuratorAdmin={store.isCuratorAdmin}
         checkProgress={store.checkProgress}
+        discoveryProgress={store.discoveryProgress}
+        discoveryStatus={store.discoveryStatus}
         onUpdateSettings={store.updateSettings}
         onRunCheckStale={store.runCheckStale}
         onRunCheckAll={store.runCheckAll}
         onAbortCheck={store.abortCheck}
+        onRunAutoDiscovery={store.runAutoDiscovery}
+        onAbortDiscovery={store.abortDiscovery}
         onPurgeBlockedStudios={store.purgeBlockedStudios}
         onGoogleLogin={store.googleLogin}
         onGoogleLogout={store.googleLogout}

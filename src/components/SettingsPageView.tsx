@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  Clock,
   Cloud,
   Copy,
   Database,
   Download,
+  Film as FilmIcon,
   LogIn,
   LogOut,
   RefreshCw,
@@ -18,6 +20,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { DISCOVERY_TOPICS } from '../services/archiveService';
 import {
   COPYABLE_FIRESTORE_RULES,
   applyCustomFirebaseConfig,
@@ -27,6 +30,8 @@ import {
 import {
   AppSettings,
   CloudSyncMeta,
+  DiscoveryProgress,
+  DiscoveryStatus,
   Film,
   LinkCheckProgress,
   StorageStatusMode,
@@ -47,10 +52,14 @@ interface SettingsPageViewProps {
   userEmail: string | null;
   isCuratorAdmin: boolean;
   checkProgress: LinkCheckProgress;
+  discoveryProgress: DiscoveryProgress;
+  discoveryStatus: DiscoveryStatus;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onRunCheckStale: () => void;
   onRunCheckAll: () => void;
   onAbortCheck: () => void;
+  onRunAutoDiscovery: (opts?: { topicId?: string; mode?: 'auto' | 'manual' }) => Promise<void>;
+  onAbortDiscovery: () => void;
   onPurgeBlockedStudios: () => Promise<number>;
   onGoogleLogin: () => Promise<void>;
   onGoogleLogout: () => Promise<void>;
@@ -90,10 +99,14 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
   userEmail,
   isCuratorAdmin,
   checkProgress,
+  discoveryProgress,
+  discoveryStatus,
   onUpdateSettings,
   onRunCheckStale,
   onRunCheckAll,
   onAbortCheck,
+  onRunAutoDiscovery,
+  onAbortDiscovery,
   onPurgeBlockedStudios,
   onGoogleLogin,
   onGoogleLogout,
@@ -108,6 +121,7 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
   onDeleteFilm,
 }) => {
   const [tab, setTab] = useState<'taal' | 'controle' | 'firebase'>(initialTab);
+  const [selectedTopicId, setSelectedTopicId] = useState<string>('auto');
   const [configText, setConfigText] = useState<string>(() => {
     const saved = getSavedCustomFirebaseConfig();
     return saved ? JSON.stringify(saved, null, 2) : '';
@@ -121,9 +135,28 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
   const fbInfo = getFirebaseInfo();
   const excludedFilms = allFilms.filter((f) => Boolean(getLanguageExclusionReason(f, settings)));
   const unavailableFilms = allFilms.filter((f) => f.status === 'unavailable');
+  const cartoonCount = allFilms.filter((f) => f.isCartoon).length;
 
   const progressPct =
     checkProgress.total > 0 ? Math.round((checkProgress.checked / checkProgress.total) * 100) : 0;
+
+  const discoveryPct =
+    discoveryProgress.targetCount > 0
+      ? Math.min(100, Math.round((discoveryProgress.added / discoveryProgress.targetCount) * 100))
+      : 0;
+
+  const nextRotationTopic =
+    DISCOVERY_TOPICS[(discoveryStatus.nextTopicIndex || 0) % DISCOVERY_TOPICS.length];
+
+  const intervalHours = Math.max(1, settings.autoDiscoverIntervalHours || 24);
+  const nextScheduledLabel = (() => {
+    if (!settings.autoDiscoverEnabled) return 'Uitgeschakeld';
+    if (!isCuratorAdmin) return 'Zodra beheerder is ingelogd';
+    if (!discoveryStatus.lastRunAt) return 'Direct bij openen (nog niet gedraaid)';
+    const nextMs = discoveryStatus.lastRunAt + intervalHours * 60 * 60 * 1000;
+    if (nextMs <= Date.now()) return 'Direct bij openen (achterstallig)';
+    return formatDutchTimestamp(nextMs);
+  })();
 
   const latestSyncEpoch = Math.max(
     cloudMeta?.filmsLastUpdated || 0,
@@ -274,6 +307,273 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
       {/* TAB 2: CONTROLE & INDEX */}
       {tab === 'controle' && (
         <div className="space-y-6">
+          {/* AUTOMATISCH FILMS ZOEKEN & DATABASE VULLEN (BEHEERDER) */}
+          <div className="bg-[#16110e] border border-[#332922] rounded-xl p-5 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-2">
+                  <FilmIcon className="w-5 h-5 text-[#e2b659]" />
+                  <h2 className="font-serif-cinema text-xl text-[#f5efe6]">
+                    Automatisch films zoeken &amp; database vullen
+                  </h2>
+                </div>
+                <p className="text-sm text-[#b5a795] leading-relaxed">
+                  Zoekt automatisch in publieke domein-archieven naar nieuwe films en cartoons,
+                  controleert eerst live of elke film echt afspeelbaar is en slaat goedgekeurde
+                  films direct op in Firebase. Loopt automatisch zodra je als beheerder bent
+                  ingelogd en het gekozen interval verstreken is, of direct op verzoek.
+                </p>
+              </div>
+              {!isCuratorAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void onGoogleLogin();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#e2b659] text-[#090706] text-xs font-semibold hover:bg-[#ecd088] whitespace-nowrap cursor-pointer self-start"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Inloggen als beheerder</span>
+                </button>
+              )}
+            </div>
+
+            {/* Laatste stand van zaken */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+              <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+                <span className="text-[#b5a795] block">Stand database</span>
+                <span className="text-[#f5efe6] font-semibold mt-0.5 block">
+                  {allFilms.length} films ({cartoonCount} cartoons)
+                </span>
+              </div>
+
+              <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+                <span className="text-[#b5a795] block">Laatste zoekronde</span>
+                <span className="text-[#f5efe6] font-semibold mt-0.5 block">
+                  {discoveryStatus.lastRunAt
+                    ? formatDutchTimestamp(discoveryStatus.lastRunAt)
+                    : 'Nog niet uitgevoerd'}
+                </span>
+                {discoveryStatus.lastRunMode && (
+                  <span className="text-[11px] text-[#b5a795] block mt-0.5">
+                    {discoveryStatus.lastRunMode === 'auto' ? 'Automatisch' : 'Handmatig'} ·{' '}
+                    {discoveryStatus.lastTopicLabel}
+                  </span>
+                )}
+              </div>
+
+              <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+                <span className="text-[#b5a795] inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3 text-[#e2b659]" />
+                  <span>Volgende gepland</span>
+                </span>
+                <span className="text-[#e2b659] font-semibold mt-0.5 block">
+                  {nextScheduledLabel}
+                </span>
+                <span className="text-[11px] text-[#b5a795] block mt-0.5">
+                  Volgende genre: {nextRotationTopic.label}
+                </span>
+              </div>
+
+              <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+                <span className="text-[#b5a795] block">Laatste resultaat</span>
+                <span className="text-emerald-400 font-semibold mt-0.5 block">
+                  +{discoveryStatus.lastAdded} toegevoegd ({discoveryStatus.lastScanned} gescand)
+                </span>
+                <span className="text-[11px] text-[#b5a795] block mt-0.5">
+                  Totaal {discoveryStatus.totalRuns} rondes · +{discoveryStatus.totalAddedAllTime}{' '}
+                  gevonden
+                </span>
+              </div>
+            </div>
+
+            {/* Planning & Beheerder-bediening */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end pt-1">
+              <label className="flex items-center gap-2.5 text-sm text-[#f5efe6] cursor-pointer sm:col-span-3">
+                <input
+                  type="checkbox"
+                  checked={settings.autoDiscoverEnabled}
+                  onChange={(e) => onUpdateSettings({ autoDiscoverEnabled: e.target.checked })}
+                />
+                <span>
+                  Automatisch zoeken &amp; vullen inschakelen (draait op de achtergrond wanneer de
+                  beheerder is ingelogd)
+                </span>
+              </label>
+
+              <label className="space-y-1 text-xs text-[#b5a795]">
+                <span>Zoekfrequentie (schema)</span>
+                <select
+                  value={settings.autoDiscoverIntervalHours}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      autoDiscoverIntervalHours: Number(e.target.value) || 24,
+                    })
+                  }
+                  className="w-full px-3 py-2 text-sm"
+                >
+                  <option value={6}>Elke 6 uur</option>
+                  <option value={12}>Elke 12 uur</option>
+                  <option value={24}>Elke 24 uur (1x per dag)</option>
+                  <option value={72}>Elke 3 dagen</option>
+                  <option value={168}>Elke 7 dagen (wekelijks)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1 text-xs text-[#b5a795]">
+                <span>Genre voor directe zoekronde</span>
+                <select
+                  value={selectedTopicId}
+                  onChange={(e) => setSelectedTopicId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm"
+                >
+                  <option value="auto">
+                    Automatische rotatie ({nextRotationTopic.label})
+                  </option>
+                  {DISCOVERY_TOPICS.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1 text-xs text-[#b5a795]">
+                <span>Nieuwe films per ronde</span>
+                <select
+                  value={settings.autoDiscoverBatchLimit}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      autoDiscoverBatchLimit: Number(e.target.value) || 10,
+                    })
+                  }
+                  className="w-full px-3 py-2 text-sm"
+                >
+                  <option value={5}>5 nieuwe films</option>
+                  <option value={10}>10 nieuwe films</option>
+                  <option value={15}>15 nieuwe films</option>
+                  <option value={20}>20 nieuwe films</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                {!discoveryProgress.running ? (
+                  <button
+                    type="button"
+                    disabled={!isCuratorAdmin}
+                    onClick={() => {
+                      void onRunAutoDiscovery({ topicId: selectedTopicId, mode: 'manual' });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#e2b659] text-[#090706] text-xs font-semibold hover:bg-[#ecd088] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Nu zoeken &amp; database vullen</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onAbortDiscovery}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-900/60 border border-rose-500/50 text-xs text-rose-100 cursor-pointer"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>Stop zoeken</span>
+                  </button>
+                )}
+              </div>
+
+              {!isCuratorAdmin && (
+                <span className="text-xs text-[#b5a795]">
+                  Alleen de ingelogde beheerder (<span className="text-[#f5efe6]">petran.han@gmail.com</span>) kan actief de database vullen.
+                </span>
+              )}
+            </div>
+
+            {/* Live voortgang tijdens zoeken */}
+            {discoveryProgress.running && (
+              <div className="pt-2 space-y-2.5 border-t border-[#332922]">
+                <div className="flex items-center justify-between text-xs text-[#b5a795]">
+                  <span className="truncate">
+                    Zoeken in <strong className="text-[#f5efe6]">{discoveryProgress.topicLabel}</strong>
+                    {discoveryProgress.currentTitle ? ` · controleren: ${discoveryProgress.currentTitle}` : ''}
+                  </span>
+                  <span className="font-mono-cinema text-[#e2b659] tabular-nums shrink-0">
+                    +{discoveryProgress.added}/{discoveryProgress.targetCount} ({discoveryPct}%)
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-[#1e1713] overflow-hidden">
+                  <div
+                    className="h-full bg-[#e2b659] transition-all duration-300"
+                    style={{ width: `${Math.max(6, discoveryPct)}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
+                  <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3 py-2">
+                    <span className="text-[#b5a795] block">Gescand</span>
+                    <span className="text-[#f5efe6] font-semibold">{discoveryProgress.scanned}</span>
+                  </div>
+                  <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3 py-2">
+                    <span className="text-[#b5a795] block">Goedgekeurd</span>
+                    <span className="text-emerald-400 font-semibold">{discoveryProgress.added}</span>
+                  </div>
+                  <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3 py-2">
+                    <span className="text-[#b5a795] block">Onafspeelbaar overgeslagen</span>
+                    <span className="text-amber-400 font-semibold">
+                      {discoveryProgress.skippedUnplayable}
+                    </span>
+                  </div>
+                  <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3 py-2">
+                    <span className="text-[#b5a795] block">Al aanwezig / taal</span>
+                    <span className="text-[#b5a795] font-semibold">
+                      {discoveryProgress.skippedExisting + discoveryProgress.skippedLanguage}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Laatst gevonden & toegevoegde films */}
+            {discoveryStatus.lastError && (
+              <div className="text-xs text-rose-300 bg-rose-950/30 border border-rose-500/30 rounded-lg px-3.5 py-2.5">
+                Laatste foutmelding: {discoveryStatus.lastError}
+              </div>
+            )}
+
+            {discoveryStatus.lastAddedFilms.length > 0 && (
+              <div className="pt-3 border-t border-[#332922] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#b5a795]">
+                  <span className="text-[#f5efe6] font-medium">
+                    Laatst toegevoegd ({discoveryStatus.lastAddedFilms.length}):
+                  </span>
+                  <span>
+                    Overgeslagen: {discoveryStatus.lastSkippedExisting} al aanwezig ·{' '}
+                    {discoveryStatus.lastSkippedUnplayable} onafspeelbaar ·{' '}
+                    {discoveryStatus.lastSkippedLanguage} taalfilter
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {discoveryStatus.lastAddedFilms.map((item) => {
+                    const full = allFilms.find((f) => f.id === item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          if (full) onOpenFilmInfo(full);
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-[#120d0a] border border-[#332922] text-xs text-[#f5efe6] hover:border-[#e2b659] hover:text-[#e2b659] transition-colors cursor-pointer"
+                      >
+                        {item.title}
+                        {item.year ? ` (${item.year})` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="bg-[#16110e] border border-[#332922] rounded-xl p-5 space-y-4">
             <div>
               <h2 className="font-serif-cinema text-xl text-[#f5efe6]">

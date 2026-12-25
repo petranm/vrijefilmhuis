@@ -265,6 +265,16 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </div>
 
                     <a
+                      href="/instellingen.html?tab=controle"
+                      role="menuitem"
+                      onClick={() => setAccountOpen(false)}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-[#f5efe6] hover:bg-[#1e1713] transition-colors"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#e2b659]" />
+                      <span>Automatisch zoeken &amp; controle</span>
+                    </a>
+
+                    <a
                       href="/instellingen.html?tab=firebase"
                       role="menuitem"
                       onClick={() => setAccountOpen(false)}

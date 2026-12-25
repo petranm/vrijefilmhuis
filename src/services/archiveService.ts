@@ -1,4 +1,6 @@
 import {
+  AppSettings,
+  DiscoveryProgress,
   Film,
   FilmLanguage,
   FilmStatus,
@@ -11,6 +13,7 @@ import {
   convertSrtToVtt,
   extractDirectorFromText,
   isBlockedStudio,
+  isFilmAllowedByLanguage,
   sanitizeFilm,
   sanitizeId,
 } from '../utils/contentPolicy';
@@ -415,7 +418,9 @@ export async function searchInternetArchive(
   queryText: string,
   typeFilter: 'all' | 'films' | 'cartoons',
   yearFrom?: number | null,
-  yearTo?: number | null
+  yearTo?: number | null,
+  page = 1,
+  rows = 24
 ): Promise<Film[]> {
   const qClean = queryText.trim();
   const clauses: string[] = ['mediatype:(movies)'];
@@ -440,8 +445,8 @@ export async function searchInternetArchive(
   const params = new URLSearchParams({
     q: clauses.join(' AND '),
     output: 'json',
-    rows: '24',
-    page: '1',
+    rows: String(Math.max(10, Math.min(50, rows))),
+    page: String(Math.max(1, page)),
   });
   for (const field of ['identifier', 'title', 'year', 'creator', 'description', 'subject', 'language']) {
     params.append('fl[]', field);
@@ -709,3 +714,216 @@ export async function searchWikipediaBackground(queryText: string): Promise<Wiki
   const [nlRes, enRes] = await Promise.all([fetchWiki('nl'), fetchWiki('en')]);
   return [...nlRes, ...enRes];
 }
+
+export interface DiscoveryTopic {
+  id: string;
+  label: string;
+  query: string;
+  typeFilter: 'all' | 'films' | 'cartoons';
+  yearFrom?: number;
+  yearTo?: number;
+}
+
+export const DISCOVERY_TOPICS: DiscoveryTopic[] = [
+  {
+    id: 'film-noir',
+    label: 'Film Noir & Thriller',
+    query: 'collection:(feature_films) AND (subject:"film noir" OR subject:thriller OR subject:mystery)',
+    typeFilter: 'films',
+    yearFrom: 1935,
+    yearTo: 1975,
+  },
+  {
+    id: 'classic-cartoons',
+    label: 'Klassieke Cartoons & Animatie',
+    query: 'collection:(animationandcartoons) AND (subject:cartoon OR subject:animation)',
+    typeFilter: 'cartoons',
+    yearFrom: 1920,
+    yearTo: 1970,
+  },
+  {
+    id: 'silent-classics',
+    label: 'Stille Film & Klassiekers',
+    query: 'collection:(silent_films OR feature_films)',
+    typeFilter: 'films',
+    yearFrom: 1912,
+    yearTo: 1929,
+  },
+  {
+    id: 'comedy-slapstick',
+    label: 'Komedie & Slapstick',
+    query: 'collection:(feature_films OR comedy_films) AND (subject:comedy OR subject:slapstick)',
+    typeFilter: 'films',
+    yearFrom: 1920,
+    yearTo: 1970,
+  },
+  {
+    id: 'horror-scifi',
+    label: 'Horror & Sciencefiction',
+    query: 'collection:(sci_fi_horror OR feature_films) AND (subject:horror OR subject:"science fiction")',
+    typeFilter: 'films',
+    yearFrom: 1925,
+    yearTo: 1980,
+  },
+  {
+    id: 'arthouse-drama',
+    label: 'Arthouse & Drama',
+    query: 'collection:(feature_films) AND (subject:drama OR subject:classic)',
+    typeFilter: 'films',
+    yearFrom: 1930,
+    yearTo: 1980,
+  },
+  {
+    id: 'documentary-archive',
+    label: 'Documentaires & Filmarchief',
+    query: 'collection:(prelinger OR documentary) AND subject:documentary',
+    typeFilter: 'films',
+    yearFrom: 1930,
+    yearTo: 1985,
+  },
+];
+
+export interface AutoDiscoverResult {
+  addedFilms: Film[];
+  topicId: string;
+  topicLabel: string;
+  nextPageForTopic: number;
+  scanned: number;
+  skippedExisting: number;
+  skippedUnplayable: number;
+  skippedLanguage: number;
+  aborted: boolean;
+}
+
+/**
+ * Automatically searches Internet Archive for public-domain films/cartoons in a topic,
+ * skips duplicates, blocked studios, and disallowed languages, verifies real playability
+ * via archive.org/metadata/{id}, and returns only live-verified playable films.
+ */
+export async function runAutoDiscoverFilms(params: {
+  topic: DiscoveryTopic;
+  startPage: number;
+  targetCount: number;
+  existingIds: Set<string>;
+  retiredIds: Set<string>;
+  settings: AppSettings;
+  onProgress: (progress: DiscoveryProgress) => void;
+  shouldAbort: () => boolean;
+}): Promise<AutoDiscoverResult> {
+  const target = Math.max(1, Math.min(25, params.targetCount || 10));
+  const seenIds = new Set<string>([...params.existingIds, ...params.retiredIds]);
+  const addedFilms: Film[] = [];
+  let page = Math.max(1, params.startPage || 1);
+  const maxPagesToTry = 3;
+
+  const progress: DiscoveryProgress = {
+    running: true,
+    topicLabel: params.topic.label,
+    scanned: 0,
+    verified: 0,
+    added: 0,
+    skippedExisting: 0,
+    skippedUnplayable: 0,
+    skippedLanguage: 0,
+    targetCount: target,
+    currentTitle: 'Zoeken in Internet Archive…',
+  };
+  params.onProgress({ ...progress });
+
+  for (let p = 0; p < maxPagesToTry; p += 1) {
+    if (params.shouldAbort() || addedFilms.length >= target) break;
+
+    const candidates = await searchInternetArchive(
+      params.topic.query,
+      params.topic.typeFilter,
+      params.topic.yearFrom,
+      params.topic.yearTo,
+      page,
+      30
+    );
+
+    if (candidates.length === 0) {
+      // Wrap back to page 1 on future runs if we reached the end of this topic
+      page = 1;
+      break;
+    }
+
+    // Verify candidates in small parallel batches of 3 to stay fast and polite to archive.org
+    for (let i = 0; i < candidates.length; i += 3) {
+      if (params.shouldAbort() || addedFilms.length >= target) break;
+      const slice = candidates.slice(i, i + 3);
+      const toCheck: Film[] = [];
+
+      for (const candidate of slice) {
+        progress.scanned += 1;
+        if (isBlockedStudio(candidate) || seenIds.has(candidate.id)) {
+          progress.skippedExisting += 1;
+          continue;
+        }
+        seenIds.add(candidate.id);
+        if (!isFilmAllowedByLanguage(candidate, params.settings)) {
+          progress.skippedLanguage += 1;
+          continue;
+        }
+        toCheck.push(candidate);
+      }
+
+      if (toCheck.length === 0) {
+        params.onProgress({ ...progress });
+        continue;
+      }
+
+      progress.currentTitle = toCheck[0].title;
+      params.onProgress({ ...progress });
+
+      const checked = await Promise.all(
+        toCheck.map(async (film) => ({
+          film,
+          check: await checkFilmAvailability(film),
+        }))
+      );
+
+      const nowIso = new Date().toISOString();
+      for (const { film, check } of checked) {
+        if (params.shouldAbort() || addedFilms.length >= target) break;
+        progress.verified += 1;
+        if (check.outcome === 'active') {
+          addedFilms.push({
+            ...film,
+            status: 'active',
+            lastCheckedAt: nowIso,
+            checkHttpStatus: check.httpStatus,
+            updatedAt: nowIso,
+          });
+          progress.added += 1;
+        } else {
+          progress.skippedUnplayable += 1;
+        }
+      }
+
+      params.onProgress({ ...progress });
+      if (!params.shouldAbort() && addedFilms.length < target) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+
+    page += 1;
+  }
+
+  progress.running = false;
+  progress.currentTitle = '';
+  params.onProgress({ ...progress });
+
+  return {
+    addedFilms,
+    topicId: params.topic.id,
+    topicLabel: params.topic.label,
+    nextPageForTopic: page > 12 ? 1 : page,
+    scanned: progress.scanned,
+    skippedExisting: progress.skippedExisting,
+    skippedUnplayable: progress.skippedUnplayable,
+    skippedLanguage: progress.skippedLanguage,
+    aborted: params.shouldAbort(),
+  };
+}
+

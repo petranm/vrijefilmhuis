@@ -1,4 +1,4 @@
-import { AppSettings, Film, Platform } from '../types/cinema';
+import { AppSettings, DiscoveryStatus, Film, Platform } from '../types/cinema';
 
 const DB_NAME = 'vrijefilmhuis_db';
 const DB_VERSION = 1;
@@ -13,6 +13,26 @@ export const DEFAULT_SETTINGS: AppSettings = {
   checkIntervalDays: 7,
   checkBatchSize: 6,
   marathonMode: false,
+  autoDiscoverEnabled: true,
+  autoDiscoverIntervalHours: 24,
+  autoDiscoverBatchLimit: 10,
+};
+
+export const DEFAULT_DISCOVERY_STATUS: DiscoveryStatus = {
+  lastRunAt: null,
+  lastRunMode: null,
+  lastTopicLabel: '',
+  nextTopicIndex: 0,
+  topicPages: {},
+  lastScanned: 0,
+  lastAdded: 0,
+  lastSkippedExisting: 0,
+  lastSkippedUnplayable: 0,
+  lastSkippedLanguage: 0,
+  lastAddedFilms: [],
+  totalRuns: 0,
+  totalAddedAllTime: 0,
+  lastError: null,
 };
 
 function openDb(): Promise<IDBDatabase | null> {

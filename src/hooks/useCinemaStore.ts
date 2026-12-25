@@ -3,7 +3,9 @@ import { User } from 'firebase/auth';
 import { RETIRED_DEAD_FILM_IDS, SEED_FILMS } from '../data/seedFilms';
 import { SEED_PLATFORMS } from '../data/seedPlatforms';
 import {
+  DISCOVERY_TOPICS,
   checkFilmAvailability,
+  runAutoDiscoverFilms,
   runBatchAvailabilityCheck,
 } from '../services/archiveService';
 import {
@@ -22,6 +24,7 @@ import {
   syncSinglePlatformToCloud,
 } from '../services/firebaseService';
 import {
+  DEFAULT_DISCOVERY_STATUS,
   DEFAULT_SETTINGS,
   idbDeleteFilm,
   idbGetAllFilms,
@@ -35,6 +38,8 @@ import {
 import {
   AppSettings,
   CloudSyncMeta,
+  DiscoveryProgress,
+  DiscoveryStatus,
   Film,
   LinkCheckProgress,
   Platform,
@@ -58,7 +63,21 @@ const INITIAL_PROGRESS: LinkCheckProgress = {
   currentTitle: '',
 };
 
+const INITIAL_DISCOVERY_PROGRESS: DiscoveryProgress = {
+  running: false,
+  topicLabel: '',
+  scanned: 0,
+  verified: 0,
+  added: 0,
+  skippedExisting: 0,
+  skippedUnplayable: 0,
+  skippedLanguage: 0,
+  targetCount: 10,
+  currentTitle: '',
+};
+
 const PERIODIC_CHECK_MS = 30 * 60 * 1000; // Every 30 minutes while app stays open
+const PERIODIC_DISCOVER_POLL_MS = 15 * 60 * 1000; // Re-check auto-discover schedule every 15 minutes
 
 export const PENDING_PLAY_KEY = 'vfh_pending_play_film';
 
@@ -124,10 +143,19 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
 
   const [infoFilmId, setInfoFilmId] = useState<string | null>(null);
   const [checkProgress, setCheckProgress] = useState<LinkCheckProgress>(INITIAL_PROGRESS);
+  const [discoveryProgress, setDiscoveryProgress] = useState<DiscoveryProgress>(
+    INITIAL_DISCOVERY_PROGRESS
+  );
+  const [discoveryStatus, setDiscoveryStatus] = useState<DiscoveryStatus>(
+    DEFAULT_DISCOVERY_STATUS
+  );
 
   const filmsRef = useRef<Film[]>(films);
   const platformsRef = useRef<Platform[]>(platforms);
   const cloudMetaRef = useRef<CloudSyncMeta | null>(cloudMeta);
+  const discoveryStatusRef = useRef<DiscoveryStatus>(discoveryStatus);
+  const discoveryRunningRef = useRef<boolean>(false);
+  const abortDiscoverRef = useRef<boolean>(false);
   const isCuratorAdminRef = useRef<boolean>(false);
   const needsInitialSeedRef = useRef<boolean>(false);
   const needsDeletePruneRef = useRef<boolean>(false);
@@ -146,6 +174,10 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
   useEffect(() => {
     cloudMetaRef.current = cloudMeta;
   }, [cloudMeta]);
+
+  useEffect(() => {
+    discoveryStatusRef.current = discoveryStatus;
+  }, [discoveryStatus]);
 
   useEffect(() => {
     isCuratorAdminRef.current = isCuratorAdmin;
@@ -310,6 +342,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         savedCloudMeta,
         savedPendingSync,
         savedSeedVersion,
+        savedDiscoveryStatus,
       ] = await Promise.all([
         idbGetAllFilms(),
         idbGetAllPlatforms(),
@@ -319,6 +352,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         idbGetMeta<CloudSyncMeta | null>('cloudMeta', null),
         idbGetMeta<boolean>('pendingCloudSync', false),
         idbGetMeta<number>('seedCatalogVersion', 1),
+        idbGetMeta<DiscoveryStatus>('discoveryStatus', DEFAULT_DISCOVERY_STATUS),
       ]);
 
       if (!active) return;
@@ -345,10 +379,12 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
 
       const cleanFavs = savedFavs.filter((id) => !RETIRED_DEAD_FILM_IDS.has(id));
       const cleanPlaylist = savedPlaylist.filter((id) => !RETIRED_DEAD_FILM_IDS.has(id));
+      const hydratedDiscovery = { ...DEFAULT_DISCOVERY_STATUS, ...savedDiscoveryStatus };
 
       filmsRef.current = mergedFilms;
       platformsRef.current = mergedPlatforms;
       cloudMetaRef.current = savedCloudMeta;
+      discoveryStatusRef.current = hydratedDiscovery;
 
       setFilms(mergedFilms);
       setPlatforms(mergedPlatforms);
@@ -356,6 +392,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
       setFavorites(new Set(cleanFavs));
       setPlaylist(cleanPlaylist);
       setCloudMeta(savedCloudMeta);
+      setDiscoveryStatus(hydratedDiscovery);
 
       if (savedFilms.length === 0 || needsSeedMigration) {
         void idbSaveFilms(mergedFilms);
@@ -802,6 +839,177 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     runAvailabilityCheck,
   ]);
 
+  /**
+   * Automatic & on-demand film discovery (beheerder):
+   * Searches Internet Archive for new public-domain films/cartoons, verifies real playability,
+   * adds them to IndexedDB and syncs them atomically to Firebase Firestore.
+   */
+  const runAutoDiscovery = useCallback(
+    async (opts?: { topicId?: string; mode?: 'auto' | 'manual' }) => {
+      if (discoveryRunningRef.current) return;
+      const mode = opts?.mode || 'manual';
+
+      if (mode === 'manual' && (!user?.emailVerified || !isCuratorAdminRef.current)) {
+        showToast('Log eerst in met Google als beheerder om de database actief te vullen.');
+        return;
+      }
+
+      discoveryRunningRef.current = true;
+      abortDiscoverRef.current = false;
+
+      const currentStatus = discoveryStatusRef.current;
+      const explicitTopic =
+        opts?.topicId && opts.topicId !== 'auto'
+          ? DISCOVERY_TOPICS.find((t) => t.id === opts.topicId)
+          : undefined;
+      const topicIdx = currentStatus.nextTopicIndex % DISCOVERY_TOPICS.length;
+      const chosenTopic = explicitTopic || DISCOVERY_TOPICS[topicIdx];
+      const startPage = currentStatus.topicPages?.[chosenTopic.id] || 1;
+
+      try {
+        const result = await runAutoDiscoverFilms({
+          topic: chosenTopic,
+          startPage,
+          targetCount: settings.autoDiscoverBatchLimit,
+          existingIds: new Set(filmsRef.current.map((f) => f.id)),
+          retiredIds: RETIRED_DEAD_FILM_IDS,
+          settings,
+          onProgress: (p) => setDiscoveryProgress(p),
+          shouldAbort: () => abortDiscoverRef.current,
+        });
+
+        const ownerUid = user?.uid || 'local';
+        const sanitizedNew = result.addedFilms.map((f) => sanitizeFilm(f, ownerUid));
+        const prevFilms = filmsRef.current;
+
+        if (sanitizedNew.length > 0) {
+          const nextFilms = mergeById(sanitizedNew, prevFilms);
+          filmsRef.current = nextFilms;
+          setFilms(nextFilms);
+          await idbSaveFilms(nextFilms);
+
+          if (user?.emailVerified && firebaseOnline) {
+            try {
+              const syncRes = await syncFullCatalogDiffToCloud({
+                films: nextFilms,
+                platforms: platformsRef.current,
+                previousFilms: prevFilms,
+                previousPlatforms: platformsRef.current,
+                prevMeta: cloudMetaRef.current,
+                isCuratorAdmin: isCuratorAdminRef.current,
+                markVerifiedNow: true,
+              });
+              if (syncRes.synced && syncRes.meta) {
+                persistCloudMeta(syncRes.meta);
+                markPendingSync(false);
+              }
+            } catch {
+              markPendingSync(true);
+            }
+          } else {
+            markPendingSync(true);
+          }
+        }
+
+        const nextStatus: DiscoveryStatus = {
+          lastRunAt: Date.now(),
+          lastRunMode: mode,
+          lastTopicLabel: result.topicLabel,
+          nextTopicIndex: explicitTopic
+            ? currentStatus.nextTopicIndex
+            : (topicIdx + 1) % DISCOVERY_TOPICS.length,
+          topicPages: {
+            ...(currentStatus.topicPages || {}),
+            [result.topicId]: result.nextPageForTopic,
+          },
+          lastScanned: result.scanned,
+          lastAdded: sanitizedNew.length,
+          lastSkippedExisting: result.skippedExisting,
+          lastSkippedUnplayable: result.skippedUnplayable,
+          lastSkippedLanguage: result.skippedLanguage,
+          lastAddedFilms: sanitizedNew.slice(0, 15).map((f) => ({
+            id: f.id,
+            title: f.title,
+            year: f.year,
+          })),
+          totalRuns: (currentStatus.totalRuns || 0) + 1,
+          totalAddedAllTime: (currentStatus.totalAddedAllTime || 0) + sanitizedNew.length,
+          lastError: null,
+        };
+
+        discoveryStatusRef.current = nextStatus;
+        setDiscoveryStatus(nextStatus);
+        await idbSetMeta('discoveryStatus', nextStatus);
+
+        if (mode === 'manual' || sanitizedNew.length > 0) {
+          showToast(
+            sanitizedNew.length > 0
+              ? `${sanitizedNew.length} nieuwe afspeelbare film(s) gevonden in "${result.topicLabel}" en opgeslagen.`
+              : `Zoekronde "${result.topicLabel}" klaar: geen nieuwe afspeelbare films gevonden (${result.skippedUnplayable} onafspeelbaar overgeslagen).`
+          );
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Onbekende fout tijdens zoeken';
+        const failStatus: DiscoveryStatus = {
+          ...discoveryStatusRef.current,
+          lastRunAt: Date.now(),
+          lastRunMode: mode,
+          lastTopicLabel: chosenTopic.label,
+          lastError: errMsg,
+        };
+        discoveryStatusRef.current = failStatus;
+        setDiscoveryStatus(failStatus);
+        void idbSetMeta('discoveryStatus', failStatus);
+        setDiscoveryProgress(INITIAL_DISCOVERY_PROGRESS);
+        if (mode === 'manual') {
+          showToast(`Automatisch zoeken mislukt: ${errMsg}`);
+        }
+      } finally {
+        discoveryRunningRef.current = false;
+      }
+    },
+    [user, firebaseOnline, settings, persistCloudMeta, markPendingSync, showToast]
+  );
+
+  // Automatic scheduled discovery when signed in as beheerder (startup after 10s + 15-min poll)
+  useEffect(() => {
+    if (
+      !enableBackgroundCheck ||
+      !hydrated ||
+      !settings.autoDiscoverEnabled ||
+      !user?.emailVerified ||
+      !isCuratorAdmin
+    ) {
+      return;
+    }
+
+    const intervalMs = Math.max(1, settings.autoDiscoverIntervalHours || 24) * 60 * 60 * 1000;
+
+    const triggerIfDue = () => {
+      if (discoveryRunningRef.current) return;
+      const lastRunAt = discoveryStatusRef.current.lastRunAt;
+      if (!lastRunAt || Date.now() - lastRunAt >= intervalMs) {
+        void runAutoDiscovery({ mode: 'auto' });
+      }
+    };
+
+    const startupTimer = window.setTimeout(triggerIfDue, 10_000);
+    const pollId = window.setInterval(triggerIfDue, PERIODIC_DISCOVER_POLL_MS);
+
+    return () => {
+      window.clearTimeout(startupTimer);
+      window.clearInterval(pollId);
+    };
+  }, [
+    enableBackgroundCheck,
+    hydrated,
+    settings.autoDiscoverEnabled,
+    settings.autoDiscoverIntervalHours,
+    user,
+    isCuratorAdmin,
+    runAutoDiscovery,
+  ]);
+
   const checkSingleFilm = useCallback(
     async (film: Film) => {
       const res = await checkFilmAvailability(film);
@@ -1206,6 +1414,12 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     checkProgress,
     abortCheck: () => {
       abortCheckRef.current = true;
+    },
+    discoveryProgress,
+    discoveryStatus,
+    runAutoDiscovery,
+    abortDiscovery: () => {
+      abortDiscoverRef.current = true;
     },
     toast,
     showToast,

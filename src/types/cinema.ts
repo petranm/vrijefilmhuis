@@ -108,6 +108,9 @@ export interface AppSettings {
   checkIntervalDays: number;
   checkBatchSize: number;
   marathonMode: boolean;
+  autoDiscoverEnabled: boolean;
+  autoDiscoverIntervalHours: number;
+  autoDiscoverBatchLimit: number;
 }
 
 export interface LinkCheckProgress {
@@ -118,6 +121,36 @@ export interface LinkCheckProgress {
   unavailable: number;
   unknown: number;
   currentTitle: string;
+}
+
+export interface DiscoveryProgress {
+  running: boolean;
+  topicLabel: string;
+  scanned: number;
+  verified: number;
+  added: number;
+  skippedExisting: number;
+  skippedUnplayable: number;
+  skippedLanguage: number;
+  targetCount: number;
+  currentTitle: string;
+}
+
+export interface DiscoveryStatus {
+  lastRunAt: number | null;
+  lastRunMode: 'auto' | 'manual' | null;
+  lastTopicLabel: string;
+  nextTopicIndex: number;
+  topicPages: Record<string, number>;
+  lastScanned: number;
+  lastAdded: number;
+  lastSkippedExisting: number;
+  lastSkippedUnplayable: number;
+  lastSkippedLanguage: number;
+  lastAddedFilms: Array<{ id: string; title: string; year: number | null }>;
+  totalRuns: number;
+  totalAddedAllTime: number;
+  lastError: string | null;
 }
 
 export interface SubtitleTrack {
