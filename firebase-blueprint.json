@@ -225,6 +225,63 @@
         "ownerId"
       ]
     },
+    "CatalogMeta": {
+      "title": "CatalogMeta",
+      "description": "Singleton-metadatadocument (/vrijefilmhuis_meta/main) voor snelle 1-read cachesynchronisatie.",
+      "type": "object",
+      "properties": {
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Altijd public zodat bezoekers de cacheversie met 1 read kunnen controleren."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Versienummer van het catalogusschema."
+        },
+        "filmsLastUpdated": {
+          "type": "integer",
+          "description": "Unix epoch milliseconden van laatste wijziging in vrijefilmhuis_films."
+        },
+        "platformsLastUpdated": {
+          "type": "integer",
+          "description": "Unix epoch milliseconden van laatste wijziging in vrijefilmhuis_platforms."
+        },
+        "lastVerifiedAt": {
+          "type": "integer",
+          "description": "Unix epoch milliseconden van laatste beschikbaarheidscontrole."
+        },
+        "filmsCount": {
+          "type": "integer",
+          "description": "Aantal gepubliceerde films in Firestore."
+        },
+        "platformsCount": {
+          "type": "integer",
+          "description": "Aantal gepubliceerde platforms in Firestore."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID van de gebruiker of curator die de laatste sync uitvoerde."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-timestamp van de laatste synchronisatie."
+        }
+      },
+      "required": [
+        "visibility",
+        "schemaVersion",
+        "filmsLastUpdated",
+        "platformsLastUpdated",
+        "lastVerifiedAt",
+        "filmsCount",
+        "platformsCount",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
     "AdminUser": {
       "title": "AdminUser",
       "description": "Beheerderstoegang voor Het Vrije Filmhuis Theater.",
@@ -247,6 +304,10 @@
     "/vrijefilmhuis_platforms/{platformId}": {
       "schema": { "$ref": "#/entities/Platform" },
       "description": "Volledige lijst van gratis streamingplatforms."
+    },
+    "/vrijefilmhuis_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/CatalogMeta" },
+      "description": "Singleton-synchronisatiemetadata (/vrijefilmhuis_meta/main) voor efficiënte achtergrond-sync."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminUser" },

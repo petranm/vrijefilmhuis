@@ -336,7 +336,7 @@ export const PlatformsView: React.FC<PlatformsViewProps> = ({
                 type="submit"
                 className="px-4 py-2 rounded-lg bg-[#e2b659] text-[#090706] font-semibold text-sm hover:bg-[#ecd088] cursor-pointer"
               >
-                Opslaan in Firestore &amp; lokaal
+                Opslaan
               </button>
             </div>
           </div>

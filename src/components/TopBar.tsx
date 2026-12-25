@@ -23,6 +23,8 @@ interface TopBarProps {
   platformsCount: number;
   storageMode: StorageStatusMode;
   userEmail: string | null;
+  isSyncingCloud?: boolean;
+  isCuratorAdmin?: boolean;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -35,6 +37,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   platformsCount,
   storageMode,
   userEmail,
+  isSyncingCloud = false,
+  isCuratorAdmin = false,
 }) => {
   const linkClass = (isActive: boolean) =>
     `px-2.5 py-1.5 text-xs sm:text-[13px] font-medium whitespace-nowrap shrink-0 rounded-md transition-colors ${
@@ -43,19 +47,23 @@ export const TopBar: React.FC<TopBarProps> = ({
         : 'text-[#b5a795] hover:text-[#f5efe6] hover:bg-[#1e1713]'
     }`;
 
-  const statusText =
-    storageMode === 'firebase-connected'
-      ? 'Firebase Live'
-      : storageMode === 'firebase-readonly'
-      ? 'Firebase (lezen)'
-      : 'Lokaal (IDB)';
+  const statusText = isSyncingCloud
+    ? 'Synchroniseren…'
+    : storageMode === 'firebase-connected'
+    ? isCuratorAdmin
+      ? 'Firebase · Curator'
+      : 'Firebase actief'
+    : storageMode === 'firebase-readonly'
+    ? 'Firebase (lezen)'
+    : 'Lokaal (IDB)';
 
-  const statusDotClass =
-    storageMode === 'firebase-connected'
-      ? 'bg-emerald-400'
-      : storageMode === 'firebase-readonly'
-      ? 'bg-[#e2b659]'
-      : 'bg-[#b5a795]';
+  const statusDotClass = isSyncingCloud
+    ? 'bg-[#e2b659] animate-pulse'
+    : storageMode === 'firebase-connected'
+    ? 'bg-emerald-400'
+    : storageMode === 'firebase-readonly'
+    ? 'bg-[#e2b659]'
+    : 'bg-[#b5a795]';
 
   const navItems = (
     <>

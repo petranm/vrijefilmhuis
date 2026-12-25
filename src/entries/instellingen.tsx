@@ -17,8 +17,14 @@ function InstellingenPage() {
         initialTab={initialTab}
         settings={store.settings}
         allFilms={store.films}
+        platformsCount={store.platforms.length}
         storageMode={store.storageMode}
+        cloudMeta={store.cloudMeta}
+        isSyncingCloud={store.isSyncingCloud}
+        pendingCloudSync={store.pendingCloudSync}
+        lastSyncNote={store.lastSyncNote}
         userEmail={store.user?.email || null}
+        isCuratorAdmin={store.isCuratorAdmin}
         checkProgress={store.checkProgress}
         onUpdateSettings={store.updateSettings}
         onRunCheckStale={store.runCheckStale}
@@ -27,13 +33,9 @@ function InstellingenPage() {
         onPurgeBlockedStudios={store.purgeBlockedStudios}
         onGoogleLogin={store.googleLogin}
         onGoogleLogout={store.googleLogout}
-        onSyncAllFilmsToFirestore={store.syncAllFilmsToFirestore}
+        onSyncNow={store.syncAllToFirestore}
         onSeedPlatformsToFirestore={store.seedPlatforms}
-        onReloadFromFirestore={async () => {
-          await store.loadFromFirestore();
-          store.showToast('Gegevens herladen uit Firebase Firestore.');
-        }}
-        onFirebaseConfigChanged={store.loadFromFirestore}
+        onFirebaseConfigChanged={() => store.loadFromFirestore({ forceRefresh: true })}
         onExportJson={store.exportJson}
         onImportJson={store.importJson}
         onOpenFilmInfo={(film) => store.setInfoFilmId(film.id)}

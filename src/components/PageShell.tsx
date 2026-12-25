@@ -41,6 +41,8 @@ export const PageShell: React.FC<PageShellProps> = ({
           platformsCount={store.platforms.filter((p) => p.actief).length}
           storageMode={store.storageMode}
           userEmail={store.user?.email || null}
+          isSyncingCloud={store.isSyncingCloud}
+          isCuratorAdmin={store.isCuratorAdmin}
         />
 
         {fullBleedTop}

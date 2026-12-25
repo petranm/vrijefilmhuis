@@ -123,9 +123,31 @@ service cloud.firestore {
         && isValidString(data.ownerId, 1, 128);
     }
 
+    function isValidMeta(data) {
+      return data.keys().hasAll([
+          'visibility', 'schemaVersion', 'filmsLastUpdated',
+          'platformsLastUpdated', 'lastVerifiedAt', 'filmsCount',
+          'platformsCount', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'visibility', 'schemaVersion', 'filmsLastUpdated',
+          'platformsLastUpdated', 'lastVerifiedAt', 'filmsCount',
+          'platformsCount', 'updatedByUid', 'updatedAt'
+        ])
+        && data.visibility == 'public'
+        && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100
+        && data.filmsLastUpdated is int && data.filmsLastUpdated >= 0
+        && data.platformsLastUpdated is int && data.platformsLastUpdated >= 0
+        && data.lastVerifiedAt is int && data.lastVerifiedAt >= 0
+        && data.filmsCount is int && data.filmsCount >= 0 && data.filmsCount <= 5000
+        && data.platformsCount is int && data.platformsCount >= 0 && data.platformsCount <= 500
+        && isValidString(data.updatedByUid, 1, 128)
+        && data.updatedAt == request.time;
+    }
+
     // --- Collection 1: vrijefilmhuis_films ---
     match /vrijefilmhuis_films/{filmId} {
-      allow get: if isValidId(filmId) && existing().visibility == 'public';
+      allow get: if isValidId(filmId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
 
       allow create: if isVerifiedUser()
@@ -170,7 +192,7 @@ service cloud.firestore {
 
     // --- Collection 2: vrijefilmhuis_platforms ---
     match /vrijefilmhuis_platforms/{platformId} {
-      allow get: if isValidId(platformId) && existing().visibility == 'public';
+      allow get: if isValidId(platformId) && (resource == null || existing().visibility == 'public');
       allow list: if existing().visibility == 'public';
 
       allow create: if isVerifiedUser()
@@ -202,7 +224,31 @@ service cloud.firestore {
         && (isAdmin() || existing().ownerId == request.auth.uid);
     }
 
-    // --- Collection 3: admins (read-only self-check; never client-writable) ---
+    // --- Collection 3: vrijefilmhuis_meta (singleton 'main' for 1-read background sync) ---
+    match /vrijefilmhuis_meta/{metaId} {
+      allow get: if metaId == 'main' && (resource == null || existing().visibility == 'public');
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && metaId == 'main'
+        && isValidMeta(incoming())
+        && incoming().updatedByUid == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && metaId == 'main'
+        && isValidMeta(incoming())
+        && incoming().visibility == existing().visibility
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'schemaVersion', 'filmsLastUpdated', 'platformsLastUpdated',
+          'lastVerifiedAt', 'filmsCount', 'platformsCount',
+          'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- Collection 4: admins (read-only self-check; never client-writable) ---
     match /admins/{adminId} {
       allow get: if isVerifiedUser() && isValidId(adminId) && request.auth.uid == adminId;
       allow list, create, update, delete: if false;

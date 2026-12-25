@@ -2,6 +2,8 @@ import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  Cloud,
   Copy,
   Database,
   Download,
@@ -11,6 +13,7 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Square,
   Trash2,
   Upload,
@@ -23,6 +26,7 @@ import {
 } from '../services/firebaseService';
 import {
   AppSettings,
+  CloudSyncMeta,
   Film,
   LinkCheckProgress,
   StorageStatusMode,
@@ -33,8 +37,14 @@ interface SettingsPageViewProps {
   initialTab: 'taal' | 'controle' | 'firebase';
   settings: AppSettings;
   allFilms: Film[];
+  platformsCount: number;
   storageMode: StorageStatusMode;
+  cloudMeta: CloudSyncMeta | null;
+  isSyncingCloud: boolean;
+  pendingCloudSync: boolean;
+  lastSyncNote: string | null;
   userEmail: string | null;
+  isCuratorAdmin: boolean;
   checkProgress: LinkCheckProgress;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onRunCheckStale: () => void;
@@ -43,9 +53,8 @@ interface SettingsPageViewProps {
   onPurgeBlockedStudios: () => Promise<number>;
   onGoogleLogin: () => Promise<void>;
   onGoogleLogout: () => Promise<void>;
-  onSyncAllFilmsToFirestore: () => Promise<void>;
+  onSyncNow: () => Promise<void>;
   onSeedPlatformsToFirestore: () => Promise<void>;
-  onReloadFromFirestore: () => Promise<void>;
   onFirebaseConfigChanged: () => Promise<void>;
   onExportJson: () => void;
   onImportJson: (file: File) => Promise<void>;
@@ -55,12 +64,30 @@ interface SettingsPageViewProps {
   onDeleteFilm: (filmId: string) => void;
 }
 
+function formatDutchTimestamp(epochMs?: number): string {
+  if (!epochMs || epochMs <= 0) return 'Nog niet uitgevoerd';
+  try {
+    return new Intl.DateTimeFormat('nl-NL', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(new Date(epochMs));
+  } catch {
+    return 'Onbekend';
+  }
+}
+
 export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
   initialTab,
   settings,
   allFilms,
+  platformsCount,
   storageMode,
+  cloudMeta,
+  isSyncingCloud,
+  pendingCloudSync,
+  lastSyncNote,
   userEmail,
+  isCuratorAdmin,
   checkProgress,
   onUpdateSettings,
   onRunCheckStale,
@@ -69,9 +96,8 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
   onPurgeBlockedStudios,
   onGoogleLogin,
   onGoogleLogout,
-  onSyncAllFilmsToFirestore,
+  onSyncNow,
   onSeedPlatformsToFirestore,
-  onReloadFromFirestore,
   onFirebaseConfigChanged,
   onExportJson,
   onImportJson,
@@ -97,6 +123,11 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
 
   const progressPct =
     checkProgress.total > 0 ? Math.round((checkProgress.checked / checkProgress.total) * 100) : 0;
+
+  const latestSyncEpoch = Math.max(
+    cloudMeta?.filmsLastUpdated || 0,
+    cloudMeta?.platformsLastUpdated || 0
+  );
 
   const handleApplyConfig = async () => {
     const res = await applyCustomFirebaseConfig(configText);
@@ -453,23 +484,20 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
       {/* TAB 3: FIREBASE & INDEX */}
       {tab === 'firebase' && (
         <div className="space-y-6">
-          <div className="bg-[#16110e] border border-[#332922] rounded-xl p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="font-serif-cinema text-xl text-[#f5efe6]">
-                  Firebase Firestore &amp; Synchronisatie
-                </h2>
-                <p className="text-xs sm:text-sm text-[#b5a795] mt-0.5">
-                  Project:{' '}
-                  <span className="font-mono-cinema text-[#f5efe6]">{fbInfo.projectId}</span> (
-                  {fbInfo.isCustom ? 'Eigen configuratie' : 'Gekoppeld project'}) · Status:{' '}
-                  <span className="text-[#e2b659]">
-                    {storageMode === 'firebase-connected'
-                      ? 'Verbonden (lezen & schrijven)'
-                      : storageMode === 'firebase-readonly'
-                      ? 'Alleen-lezen (log in voor opslag in cloud)'
-                      : 'Offline / Lokaal (IndexedDB)'}
-                  </span>
+          {/* Automatische Cloud-opslag & Curator-beheer (zoals cartoonbios) */}
+          <div className="bg-[#16110e] border border-[#332922] rounded-xl p-5 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-2">
+                  <Cloud className="w-5 h-5 text-[#e2b659]" />
+                  <h2 className="font-serif-cinema text-xl text-[#f5efe6]">
+                    Automatische Firebase-opslag
+                  </h2>
+                </div>
+                <p className="text-xs sm:text-sm text-[#b5a795] leading-relaxed max-w-xl">
+                  Alle films, platforms, tags en beschikbaarheidscontroles worden automatisch op de
+                  achtergrond gesynchroniseerd met Firebase Firestore, met een snelle lokale cache
+                  (IndexedDB) voor directe weergave.
                 </p>
               </div>
 
@@ -477,73 +505,116 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
                 <button
                   type="button"
                   onClick={onGoogleLogout}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#f5efe6] hover:border-[#e2b659] whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#f5efe6] hover:border-[#e2b659] whitespace-nowrap cursor-pointer self-start"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span>Uitloggen ({userEmail})</span>
+                  <span>Uitloggen</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={onGoogleLogin}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#e2b659] text-[#090706] text-xs font-semibold hover:bg-[#ecd088] whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#e2b659] text-[#090706] text-xs font-semibold hover:bg-[#ecd088] whitespace-nowrap cursor-pointer self-start"
                 >
                   <LogIn className="w-3.5 h-3.5" />
-                  <span>Log in met Google</span>
+                  <span>Inloggen als curator (Google)</span>
                 </button>
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2 pt-3 border-t border-[#332922]">
-              <button
-                type="button"
-                disabled={syncBusy || !userEmail}
-                onClick={async () => {
-                  setSyncBusy(true);
-                  try {
-                    await onSyncAllFilmsToFirestore();
-                  } finally {
-                    setSyncBusy(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#f5efe6] hover:border-[#e2b659] disabled:opacity-40 cursor-pointer"
-              >
-                <Database className="w-3.5 h-3.5 text-[#e2b659]" />
-                <span>Synchroniseer films naar Firestore</span>
-              </button>
+            {/* Statusoverzicht */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+              <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+                <span className="text-[#b5a795] block">Status</span>
+                <span
+                  className={`font-medium mt-0.5 block ${
+                    storageMode === 'firebase-connected'
+                      ? 'text-emerald-400'
+                      : storageMode === 'firebase-readonly'
+                      ? 'text-[#e2b659]'
+                      : 'text-[#b5a795]'
+                  }`}
+                >
+                  {isSyncingCloud
+                    ? 'Synchroniseren…'
+                    : storageMode === 'firebase-connected'
+                    ? 'Automatisch actief'
+                    : storageMode === 'firebase-readonly'
+                    ? 'Alleen-lezen'
+                    : 'Lokaal (offline)'}
+                </span>
+              </div>
 
-              <button
-                type="button"
-                disabled={syncBusy || !userEmail}
-                onClick={async () => {
-                  setSyncBusy(true);
-                  try {
-                    await onSeedPlatformsToFirestore();
-                  } finally {
-                    setSyncBusy(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#f5efe6] hover:border-[#e2b659] disabled:opacity-40 cursor-pointer"
-              >
-                <Database className="w-3.5 h-3.5 text-[#e2b659]" />
-                <span>Seed 29 platforms naar Firestore</span>
-              </button>
+              <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+                <span className="text-[#b5a795] block">Index</span>
+                <span className="text-[#f5efe6] font-medium mt-0.5 block">
+                  {allFilms.length} films · {platformsCount} platforms
+                </span>
+              </div>
 
+              <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+                <span className="text-[#b5a795] block">Laatste synchronisatie</span>
+                <span className="text-[#f5efe6] font-medium mt-0.5 block">
+                  {formatDutchTimestamp(latestSyncEpoch)}
+                </span>
+              </div>
+
+              <div className="bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+                <span className="text-[#b5a795] block">Laatste controle</span>
+                <span className="text-[#f5efe6] font-medium mt-0.5 block">
+                  {formatDutchTimestamp(cloudMeta?.lastVerifiedAt)}
+                </span>
+              </div>
+            </div>
+
+            {/* Curator-account statusregel */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#b5a795] bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                {userEmail ? (
+                  <>
+                    <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>
+                      Ingelogd als <strong className="text-[#f5efe6]">{userEmail}</strong>
+                      {isCuratorAdmin ? ' · Curator-beheer actief' : ''}
+                    </span>
+                  </>
+                ) : (
+                  <span>
+                    Bezoekers laden de gedeelde catalogus automatisch uit Firebase. Log eenmalig in
+                    met Google om wijzigingen direct in de cloud bij te werken.
+                  </span>
+                )}
+              </div>
+              {(lastSyncNote || pendingCloudSync) && (
+                <span className="text-[#e2b659] shrink-0">
+                  {pendingCloudSync
+                    ? 'Lokale wijzigingen wachten op cloud-sync'
+                    : lastSyncNote}
+                </span>
+              )}
+            </div>
+
+            {/* Eenvoudige acties: Nu verversen/sync + Backup JSON */}
+            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#332922]">
               <button
                 type="button"
-                disabled={syncBusy}
+                disabled={syncBusy || isSyncingCloud}
                 onClick={async () => {
                   setSyncBusy(true);
                   try {
-                    await onReloadFromFirestore();
+                    await onSyncNow();
                   } finally {
                     setSyncBusy(false);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#f5efe6] hover:border-[#e2b659] cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#f5efe6] hover:border-[#e2b659] disabled:opacity-50 cursor-pointer"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
-                <span>Herlaad uit Firestore</span>
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-[#e2b659] ${
+                    syncBusy || isSyncingCloud ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>{userEmail ? 'Nu synchroniseren' : 'Ververs uit cloud'}</span>
               </button>
 
               <button
@@ -579,68 +650,113 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
             </div>
           </div>
 
-          <div className="bg-[#16110e] border border-[#332922] rounded-xl p-5 space-y-3">
-            <h3 className="font-serif-cinema text-lg text-[#f5efe6]">
-              Eigen firebaseConfig (JSON) plakken (optioneel)
-            </h3>
-            <p className="text-xs sm:text-sm text-[#b5a795]">
-              Standaard gebruikt het theater de geprovisionde Firestore-database. Plak hier een eigen{' '}
-              <span className="font-mono-cinema">firebaseConfig</span> JSON-object als je wilt
-              koppelen met een ander Firebase-project.
-            </p>
-            <textarea
-              rows={6}
-              value={configText}
-              onChange={(e) => setConfigText(e.target.value)}
-              placeholder='{"apiKey": "...", "authDomain": "...", "projectId": "...", "appId": "..."}'
-              className="w-full p-3 text-xs font-mono-cinema"
-            />
-            {configStatus && <p className="text-xs text-[#e2b659]">{configStatus}</p>}
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={handleApplyConfig}
-                className="px-4 py-2 rounded-lg bg-[#e2b659] text-[#090706] text-xs font-semibold hover:bg-[#ecd088] cursor-pointer"
-              >
-                Configuratie toepassen
-              </button>
-              <button
-                type="button"
-                onClick={handleResetConfig}
-                className="px-4 py-2 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#b5a795] hover:text-[#f5efe6] cursor-pointer"
-              >
-                Herstel standaardconfiguratie
-              </button>
-            </div>
-          </div>
+          {/* Geavanceerd (ingeklapt zodat normale gebruikers niets hoeven in te stellen) */}
+          <details className="bg-[#16110e] border border-[#332922] rounded-xl group">
+            <summary className="px-5 py-4 flex items-center justify-between cursor-pointer list-none select-none">
+              <div>
+                <span className="font-serif-cinema text-base text-[#f5efe6] block">
+                  Geavanceerd: gekoppeld Firebase-project, eigen configuratie &amp; Security Rules
+                </span>
+                <span className="text-xs text-[#b5a795]">
+                  Project: <span className="font-mono-cinema">{fbInfo.projectId}</span> (
+                  {fbInfo.isCustom ? 'Eigen project' : 'Automatisch geconfigureerd'})
+                </span>
+              </div>
+              <ChevronDown className="w-4 h-4 text-[#b5a795] transition-transform group-open:rotate-180 shrink-0" />
+            </summary>
 
-          <div className="bg-[#16110e] border border-[#332922] rounded-xl p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-serif-cinema text-lg text-[#f5efe6]">
-                Firestore Security Rules (vrijefilmhuis_films &amp; vrijefilmhuis_platforms)
-              </h3>
-              <button
-                type="button"
-                onClick={handleCopyRules}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#e2b659] hover:border-[#e2b659] cursor-pointer"
-              >
-                {copiedRules ? (
-                  <>
-                    <Check className="w-3.5 h-3.5" />
-                    <span>Gekopieerd</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Kopieer regels</span>
-                  </>
-                )}
-              </button>
+            <div className="px-5 pb-5 pt-2 border-t border-[#332922] space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#120d0a] border border-[#332922] rounded-lg px-4 py-3">
+                <div className="text-xs text-[#b5a795]">
+                  <span className="text-[#f5efe6] font-medium block">
+                    Standaardplatforms opnieuw vullen
+                  </span>
+                  <span>
+                    Voegt ontbrekende platforms uit de 29 gratis streamingdiensten toe en
+                    synchroniseert direct op de achtergrond.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncBusy}
+                  onClick={async () => {
+                    setSyncBusy(true);
+                    try {
+                      await onSeedPlatformsToFirestore();
+                    } finally {
+                      setSyncBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#16110e] border border-[#332922] text-xs text-[#f5efe6] hover:border-[#e2b659] cursor-pointer"
+                >
+                  <Database className="w-3.5 h-3.5 text-[#e2b659]" />
+                  <span>Herstel 29 platforms</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                <h3 className="font-serif-cinema text-base text-[#f5efe6]">
+                  Eigen firebaseConfig (JSON) plakken (optioneel)
+                </h3>
+                <p className="text-xs text-[#b5a795]">
+                  Standaard is alles al op de achtergrond gekoppeld. Gebruik dit alleen als je een
+                  eigen Firebase-project wilt koppelen.
+                </p>
+                <textarea
+                  rows={5}
+                  value={configText}
+                  onChange={(e) => setConfigText(e.target.value)}
+                  placeholder='{"apiKey": "...", "authDomain": "...", "projectId": "...", "appId": "..."}'
+                  className="w-full p-3 text-xs font-mono-cinema"
+                />
+                {configStatus && <p className="text-xs text-[#e2b659]">{configStatus}</p>}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleApplyConfig}
+                    className="px-4 py-2 rounded-lg bg-[#e2b659] text-[#090706] text-xs font-semibold hover:bg-[#ecd088] cursor-pointer"
+                  >
+                    Configuratie toepassen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetConfig}
+                    className="px-4 py-2 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#b5a795] hover:text-[#f5efe6] cursor-pointer"
+                  >
+                    Herstel standaardconfiguratie
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-serif-cinema text-base text-[#f5efe6]">
+                    Firestore Security Rules
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={handleCopyRules}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#120d0a] border border-[#332922] text-xs text-[#e2b659] hover:border-[#e2b659] cursor-pointer"
+                  >
+                    {copiedRules ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Gekopieerd</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Kopieer regels</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="p-3.5 rounded-lg bg-[#090706] border border-[#332922] text-[11px] font-mono-cinema text-[#b5a795] overflow-x-auto max-h-64 leading-relaxed">
+                  {COPYABLE_FIRESTORE_RULES}
+                </pre>
+              </div>
             </div>
-            <pre className="p-3.5 rounded-lg bg-[#090706] border border-[#332922] text-[11px] font-mono-cinema text-[#b5a795] overflow-x-auto max-h-72 leading-relaxed">
-              {COPYABLE_FIRESTORE_RULES}
-            </pre>
-          </div>
+          </details>
         </div>
       )}
     </section>

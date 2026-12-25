@@ -144,3 +144,14 @@ export interface WikiResult {
 }
 
 export type StorageStatusMode = 'firebase-connected' | 'firebase-readonly' | 'local-only';
+
+export interface CloudSyncMeta {
+  schemaVersion: number;
+  filmsLastUpdated: number;
+  platformsLastUpdated: number;
+  lastVerifiedAt: number;
+  filmsCount: number;
+  platformsCount: number;
+  storageSource: 'firestore' | 'local';
+}
+
