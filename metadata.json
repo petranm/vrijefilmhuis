@@ -1,0 +1,6 @@
+{
+  "name": "Het Vrije Filmhuis Theater",
+  "description": "Arthouse-bioscoop en filmarchief voor publieke domein-films, klassieke cartoons en gratis streamingplatforms met Firebase Firestore en lokale IndexedDB-cache.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,716 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
+import { SEED_FILMS } from '../data/seedFilms';
+import { SEED_PLATFORMS } from '../data/seedPlatforms';
+import {
+  checkFilmAvailability,
+  runBatchAvailabilityCheck,
+} from '../services/archiveService';
+import {
+  deleteFilmFromFirestore,
+  deletePlatformFromFirestore,
+  fetchFilmsFromFirestore,
+  fetchPlatformsFromFirestore,
+  initFirebaseClient,
+  saveFilmToFirestore,
+  savePlatformToFirestore,
+  seedFilmsBatchToFirestore,
+  seedPlatformsBatchToFirestore,
+  signInWithGoogle,
+  signOutGoogle,
+  subscribeAuth,
+  testFirestoreConnection,
+  updateFilmAvailabilityInFirestore,
+} from '../services/firebaseService';
+import {
+  DEFAULT_SETTINGS,
+  idbDeleteFilm,
+  idbGetAllFilms,
+  idbGetAllPlatforms,
+  idbGetMeta,
+  idbPutFilm,
+  idbSaveFilms,
+  idbSavePlatforms,
+  idbSetMeta,
+} from '../services/indexedDb';
+import {
+  AppSettings,
+  Film,
+  LinkCheckProgress,
+  Platform,
+  StorageStatusMode,
+} from '../types/cinema';
+import {
+  isBlockedStudio,
+  isFilmAllowedByLanguage,
+  normalizeTags,
+  sanitizeFilm,
+  sanitizePlatform,
+} from '../utils/contentPolicy';
+
+const INITIAL_PROGRESS: LinkCheckProgress = {
+  running: false,
+  total: 0,
+  checked: 0,
+  active: 0,
+  unavailable: 0,
+  unknown: 0,
+  currentTitle: '',
+};
+
+export const PENDING_PLAY_KEY = 'vfh_pending_play_film';
+
+function mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of base) {
+    if (!isBlockedStudio(item)) map.set(item.id, item);
+  }
+  for (const item of incoming) {
+    if (!isBlockedStudio(item)) map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+export function navigateToPlay(film: Film): void {
+  try {
+    sessionStorage.setItem(PENDING_PLAY_KEY, JSON.stringify(film));
+  } catch {
+    // Fallback to query string ID only
+  }
+  window.location.href = `/index.html?play=${encodeURIComponent(film.id)}`;
+}
+
+export function navigateToProgramma(params: {
+  tag?: string;
+  categorie?: string;
+  unavailable?: boolean;
+}): void {
+  const sp = new URLSearchParams();
+  if (params.tag) sp.set('tag', params.tag);
+  if (params.categorie) sp.set('categorie', params.categorie);
+  if (params.unavailable) sp.set('unavailable', '1');
+  const qs = sp.toString();
+  window.location.href = qs ? `/programma.html?${qs}` : '/programma.html';
+}
+
+export function navigateToFilmzoeker(query: string): void {
+  const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+  window.location.href = `/filmzoeker.html${qs}`;
+}
+
+export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
+  const enableBackgroundCheck = options?.enableBackgroundCheck ?? false;
+
+  const [films, setFilms] = useState<Film[]>(() => SEED_FILMS.filter((f) => !isBlockedStudio(f)));
+  const [platforms, setPlatforms] = useState<Platform[]>(() =>
+    SEED_PLATFORMS.filter((p) => !isBlockedStudio(p))
+  );
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [favorites, setFavorites] = useState<Set<string>>(new Set());
+  const [playlist, setPlaylist] = useState<string[]>([]);
+
+  const [user, setUser] = useState<User | null>(null);
+  const [firebaseOnline, setFirebaseOnline] = useState<boolean>(false);
+  const [seedingPlatforms, setSeedingPlatforms] = useState<boolean>(false);
+  const [hydrated, setHydrated] = useState<boolean>(false);
+
+  const [infoFilmId, setInfoFilmId] = useState<string | null>(null);
+  const [checkProgress, setCheckProgress] = useState<LinkCheckProgress>(INITIAL_PROGRESS);
+  const abortCheckRef = useRef<boolean>(false);
+  const autoCheckedOnceRef = useRef<boolean>(false);
+
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3800);
+  }, []);
+
+  const storageMode: StorageStatusMode = useMemo(() => {
+    if (!firebaseOnline) return 'local-only';
+    if (user && user.emailVerified) return 'firebase-connected';
+    return 'firebase-readonly';
+  }, [firebaseOnline, user]);
+
+  const loadFromFirestore = useCallback(async () => {
+    const online = await testFirestoreConnection();
+    setFirebaseOnline(online);
+    if (!online) return;
+
+    try {
+      const [remoteFilms, remotePlatforms] = await Promise.all([
+        fetchFilmsFromFirestore().catch(() => []),
+        fetchPlatformsFromFirestore().catch(() => []),
+      ]);
+
+      if (remoteFilms.length > 0) {
+        setFilms((prev) => {
+          const merged = mergeById(prev, remoteFilms);
+          void idbSaveFilms(merged);
+          return merged;
+        });
+      }
+      if (remotePlatforms.length > 0) {
+        setPlatforms((prev) => {
+          const merged = mergeById(prev, remotePlatforms);
+          void idbSavePlatforms(merged);
+          return merged;
+        });
+      }
+    } catch {
+      // Keep local IndexedDB cache intact
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    initFirebaseClient();
+    const unsubAuth = subscribeAuth((u) => {
+      if (active) setUser(u);
+    });
+
+    (async () => {
+      const [savedFilms, savedPlatforms, savedSettings, savedFavs, savedPlaylist] =
+        await Promise.all([
+          idbGetAllFilms(),
+          idbGetAllPlatforms(),
+          idbGetMeta<AppSettings>('settings', DEFAULT_SETTINGS),
+          idbGetMeta<string[]>('favorites', []),
+          idbGetMeta<string[]>('playlist', []),
+        ]);
+
+      if (!active) return;
+
+      const mergedFilms =
+        savedFilms.length > 0
+          ? savedFilms.filter((f) => !isBlockedStudio(f))
+          : SEED_FILMS.filter((f) => !isBlockedStudio(f));
+
+      const mergedPlatforms =
+        savedPlatforms.length > 0
+          ? savedPlatforms.filter((p) => !isBlockedStudio(p))
+          : SEED_PLATFORMS.filter((p) => !isBlockedStudio(p));
+
+      setFilms(mergedFilms);
+      setPlatforms(mergedPlatforms);
+      setSettings({ ...DEFAULT_SETTINGS, ...savedSettings });
+      setFavorites(new Set(savedFavs));
+      setPlaylist(savedPlaylist);
+
+      if (savedFilms.length === 0) void idbSaveFilms(mergedFilms);
+      if (savedPlatforms.length === 0) void idbSavePlatforms(mergedPlatforms);
+
+      setHydrated(true);
+      await loadFromFirestore();
+    })();
+
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, [loadFromFirestore]);
+
+  const eligibleFilms = useMemo(
+    () => films.filter((f) => !isBlockedStudio(f) && isFilmAllowedByLanguage(f, settings)),
+    [films, settings]
+  );
+
+  const excludedByLanguageCount = films.length - eligibleFilms.length;
+
+  const cartoons = useMemo(
+    () => eligibleFilms.filter((f) => f.isCartoon),
+    [eligibleFilms]
+  );
+
+  const favoriteFilms = useMemo(
+    () => films.filter((f) => favorites.has(f.id) && !isBlockedStudio(f)),
+    [films, favorites]
+  );
+
+  const playlistFilms = useMemo(() => {
+    const map = new Map(films.map((f) => [f.id, f]));
+    return playlist.map((id) => map.get(id)).filter((f): f is Film => Boolean(f));
+  }, [films, playlist]);
+
+  const infoFilm = useMemo(
+    () => films.find((f) => f.id === infoFilmId) || null,
+    [films, infoFilmId]
+  );
+
+  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      void idbSetMeta('settings', next);
+      return next;
+    });
+  }, []);
+
+  const saveFilm = useCallback(
+    async (rawFilm: Film, markCheckedNow = false) => {
+      if (isBlockedStudio(rawFilm)) {
+        showToast('Geblokkeerde studio (Mosfilm/Lenfilm/5tvrussia) geweigerd.');
+        return;
+      }
+      const clean = sanitizeFilm(rawFilm, user?.uid || 'local');
+      setFilms((prev) => {
+        const idx = prev.findIndex((f) => f.id === clean.id);
+        return idx >= 0 ? prev.map((f) => (f.id === clean.id ? clean : f)) : [clean, ...prev];
+      });
+      await idbPutFilm(clean);
+
+      if (user?.emailVerified && firebaseOnline) {
+        try {
+          await saveFilmToFirestore(clean, markCheckedNow);
+        } catch {
+          showToast('Lokaal opgeslagen (Firestore-synchronisatie mislukt).');
+        }
+      }
+    },
+    [user, firebaseOnline, showToast]
+  );
+
+  const deleteFilm = useCallback(
+    async (filmId: string) => {
+      setFilms((prev) => prev.filter((f) => f.id !== filmId));
+      setPlaylist((prev) => {
+        const next = prev.filter((id) => id !== filmId);
+        void idbSetMeta('playlist', next);
+        return next;
+      });
+      setFavorites((prev) => {
+        if (!prev.has(filmId)) return prev;
+        const next = new Set(prev);
+        next.delete(filmId);
+        void idbSetMeta('favorites', Array.from(next));
+        return next;
+      });
+      await idbDeleteFilm(filmId);
+
+      if (user?.emailVerified && firebaseOnline) {
+        try {
+          await deleteFilmFromFirestore(filmId);
+        } catch {
+          // Local deletion done
+        }
+      }
+      showToast('Film verwijderd uit de index.');
+    },
+    [user, firebaseOnline, showToast]
+  );
+
+  const restoreFilm = useCallback(
+    async (filmId: string) => {
+      const target = films.find((f) => f.id === filmId);
+      if (!target) return;
+      await saveFilm({
+        ...target,
+        status: 'active',
+        updatedAt: new Date().toISOString(),
+      });
+      showToast(`"${target.title}" hersteld naar actief.`);
+    },
+    [films, saveFilm, showToast]
+  );
+
+  const addTagToFilm = useCallback(
+    async (filmId: string, newTag: string) => {
+      const target = films.find((f) => f.id === filmId);
+      if (!target) return;
+      const { tags, tagsLower } = normalizeTags([...target.tags, newTag]);
+      await saveFilm({
+        ...target,
+        tags,
+        tagsLower,
+        updatedAt: new Date().toISOString(),
+      });
+      showToast(`Tag "${newTag}" toegevoegd.`);
+    },
+    [films, saveFilm, showToast]
+  );
+
+  const toggleFavorite = useCallback((filmId: string) => {
+    setFavorites((prev) => {
+      const next = new Set(prev);
+      if (next.has(filmId)) next.delete(filmId);
+      else next.add(filmId);
+      void idbSetMeta('favorites', Array.from(next));
+      return next;
+    });
+  }, []);
+
+  const togglePlaylist = useCallback((filmId: string) => {
+    setPlaylist((prev) => {
+      const exists = prev.includes(filmId);
+      const next = exists ? prev.filter((id) => id !== filmId) : [...prev, filmId];
+      void idbSetMeta('playlist', next);
+      return next;
+    });
+  }, []);
+
+  const clearPlaylist = useCallback(() => {
+    setPlaylist([]);
+    void idbSetMeta('playlist', []);
+  }, []);
+
+  const runAvailabilityCheck = useCallback(
+    async (targetFilms: Film[], silent = false) => {
+      if (checkProgress.running) return;
+      if (targetFilms.length === 0) {
+        if (!silent) showToast('Alle films zijn recent al gecontroleerd.');
+        return;
+      }
+
+      abortCheckRef.current = false;
+      const result = await runBatchAvailabilityCheck(
+        targetFilms,
+        settings.checkBatchSize,
+        async (filmId, status, httpStatus) => {
+          const nowIso = new Date().toISOString();
+          setFilms((prev) => {
+            const next = prev.map((f) =>
+              f.id === filmId
+                ? {
+                    ...f,
+                    status,
+                    lastCheckedAt: nowIso,
+                    checkHttpStatus: httpStatus,
+                    updatedAt: nowIso,
+                  }
+                : f
+            );
+            const updated = next.find((f) => f.id === filmId);
+            if (updated) void idbPutFilm(updated);
+            return next;
+          });
+
+          if (user?.emailVerified && firebaseOnline) {
+            try {
+              await updateFilmAvailabilityInFirestore(filmId, status, httpStatus);
+            } catch {
+              // Local status already updated
+            }
+          }
+        },
+        (progress) => setCheckProgress(progress),
+        () => abortCheckRef.current
+      );
+
+      if (!silent) {
+        showToast(
+          `Controle voltooid: ${result.active} actief, ${result.unavailable} niet beschikbaar, ${result.unknown} onbekend.`
+        );
+      }
+    },
+    [checkProgress.running, settings.checkBatchSize, user, firebaseOnline, showToast]
+  );
+
+  const getStaleFilms = useCallback(() => {
+    const cutoffMs = Date.now() - settings.checkIntervalDays * 24 * 60 * 60 * 1000;
+    return films.filter((f) => {
+      if (!f.lastCheckedAt) return true;
+      const t = new Date(f.lastCheckedAt).getTime();
+      return Number.isNaN(t) || t < cutoffMs;
+    });
+  }, [films, settings.checkIntervalDays]);
+
+  useEffect(() => {
+    if (!enableBackgroundCheck || !hydrated || !settings.autoCheckEnabled || autoCheckedOnceRef.current) {
+      return;
+    }
+    const stale = getStaleFilms();
+    if (stale.length === 0) {
+      autoCheckedOnceRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      autoCheckedOnceRef.current = true;
+      const firstBatch = stale.slice(0, Math.min(settings.checkBatchSize, 6));
+      void runAvailabilityCheck(firstBatch, true);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [
+    enableBackgroundCheck,
+    hydrated,
+    settings.autoCheckEnabled,
+    settings.checkBatchSize,
+    getStaleFilms,
+    runAvailabilityCheck,
+  ]);
+
+  const checkSingleFilm = useCallback(
+    async (film: Film) => {
+      const res = await checkFilmAvailability(film);
+      const nowIso = new Date().toISOString();
+      await saveFilm(
+        {
+          ...film,
+          status: res.status,
+          lastCheckedAt: nowIso,
+          checkHttpStatus: res.httpStatus,
+          updatedAt: nowIso,
+        },
+        true
+      );
+      showToast(
+        res.outcome === 'active'
+          ? `"${film.title}" is actief en afspeelbaar.`
+          : res.outcome === 'unavailable'
+          ? `"${film.title}" is gemarkeerd als niet meer beschikbaar.`
+          : `Status van "${film.title}" kon niet door CORS worden bevestigd.`
+      );
+    },
+    [saveFilm, showToast]
+  );
+
+  const savePlatform = useCallback(
+    async (rawPlat: Platform) => {
+      if (isBlockedStudio(rawPlat)) {
+        showToast('Geblokkeerde studio geweigerd.');
+        return;
+      }
+      const clean = sanitizePlatform(rawPlat, user?.uid || 'local');
+      setPlatforms((prev) => {
+        const exists = prev.some((p) => p.id === clean.id);
+        const next = exists ? prev.map((p) => (p.id === clean.id ? clean : p)) : [clean, ...prev];
+        void idbSavePlatforms(next);
+        return next;
+      });
+
+      if (user?.emailVerified && firebaseOnline) {
+        try {
+          await savePlatformToFirestore(clean);
+          showToast(`Platform "${clean.naam}" opgeslagen in Firestore.`);
+          return;
+        } catch {
+          showToast(`Platform "${clean.naam}" lokaal opgeslagen.`);
+          return;
+        }
+      }
+      showToast(`Platform "${clean.naam}" lokaal opgeslagen (log in voor Firestore-sync).`);
+    },
+    [user, firebaseOnline, showToast]
+  );
+
+  const deletePlatform = useCallback(
+    async (platformId: string) => {
+      setPlatforms((prev) => {
+        const next = prev.filter((p) => p.id !== platformId);
+        void idbSavePlatforms(next);
+        return next;
+      });
+      if (user?.emailVerified && firebaseOnline) {
+        try {
+          await deletePlatformFromFirestore(platformId);
+        } catch {
+          // Local delete done
+        }
+      }
+      showToast('Platform verwijderd.');
+    },
+    [user, firebaseOnline, showToast]
+  );
+
+  const seedPlatforms = useCallback(async () => {
+    setSeedingPlatforms(true);
+    try {
+      const cleanSeed = SEED_PLATFORMS.filter((p) => !isBlockedStudio(p));
+      setPlatforms((prev) => {
+        const merged = mergeById(prev, cleanSeed);
+        void idbSavePlatforms(merged);
+        return merged;
+      });
+
+      if (user?.emailVerified && firebaseOnline) {
+        const count = await seedPlatformsBatchToFirestore(cleanSeed);
+        showToast(`${count} gratis platforms gevuld in Firestore & lokale cache.`);
+      } else {
+        showToast(
+          `${cleanSeed.length} gratis platforms lokaal geladen. Log in met Google om ze ook naar Firestore te schrijven.`
+        );
+      }
+    } catch {
+      showToast('Platforms lokaal gevuld (Firestore vereist ingelogde gebruiker).');
+    } finally {
+      setSeedingPlatforms(false);
+    }
+  }, [user, firebaseOnline, showToast]);
+
+  const syncAllFilmsToFirestore = useCallback(async () => {
+    if (!user?.emailVerified || !firebaseOnline) {
+      showToast('Log eerst in met Google om naar Firestore te synchroniseren.');
+      return;
+    }
+    try {
+      const count = await seedFilmsBatchToFirestore(films);
+      showToast(`${count} films gesynchroniseerd naar Firestore.`);
+    } catch {
+      showToast('Synchronisatie naar Firestore mislukt.');
+    }
+  }, [user, firebaseOnline, films, showToast]);
+
+  const purgeBlockedStudios = useCallback(async (): Promise<number> => {
+    let removed = 0;
+    const cleanFilms = films.filter((f) => {
+      if (isBlockedStudio(f)) {
+        removed += 1;
+        return false;
+      }
+      return true;
+    });
+    const cleanPlatforms = platforms.filter((p) => {
+      if (isBlockedStudio(p)) {
+        removed += 1;
+        return false;
+      }
+      return true;
+    });
+    if (removed > 0) {
+      setFilms(cleanFilms);
+      setPlatforms(cleanPlatforms);
+      await Promise.all([idbSaveFilms(cleanFilms), idbSavePlatforms(cleanPlatforms)]);
+    }
+    return removed;
+  }, [films, platforms]);
+
+  const exportJson = useCallback(() => {
+    const payload = {
+      app: 'Het Vrije Filmhuis Theater',
+      exportedAt: new Date().toISOString(),
+      films,
+      platforms,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `het-vrije-filmhuis-index-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast(`JSON-export gedownload (${films.length} films, ${platforms.length} platforms).`);
+  }, [films, platforms, showToast]);
+
+  const importJson = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text) as
+          | Film[]
+          | { films?: Partial<Film>[]; platforms?: Partial<Platform>[] };
+
+        const rawFilms = Array.isArray(parsed) ? parsed : parsed.films || [];
+        const rawPlatforms = Array.isArray(parsed) ? [] : parsed.platforms || [];
+
+        let blockedCount = 0;
+        const acceptedFilms: Film[] = [];
+        for (const item of rawFilms) {
+          if (isBlockedStudio(item)) {
+            blockedCount += 1;
+            continue;
+          }
+          acceptedFilms.push(sanitizeFilm(item, user?.uid || 'local'));
+        }
+
+        const acceptedPlatforms: Platform[] = [];
+        for (const item of rawPlatforms) {
+          if (isBlockedStudio(item)) {
+            blockedCount += 1;
+            continue;
+          }
+          acceptedPlatforms.push(sanitizePlatform(item, user?.uid || 'local'));
+        }
+
+        if (acceptedFilms.length > 0) {
+          setFilms((prev) => {
+            const merged = mergeById(prev, acceptedFilms);
+            void idbSaveFilms(merged);
+            return merged;
+          });
+        }
+        if (acceptedPlatforms.length > 0) {
+          setPlatforms((prev) => {
+            const merged = mergeById(prev, acceptedPlatforms);
+            void idbSavePlatforms(merged);
+            return merged;
+          });
+        }
+
+        showToast(
+          `Geïmporteerd: ${acceptedFilms.length} films${
+            acceptedPlatforms.length > 0 ? `, ${acceptedPlatforms.length} platforms` : ''
+          }${blockedCount > 0 ? ` (${blockedCount} geblokkeerde studio-items geweerd)` : ''}.`
+        );
+      } catch {
+        showToast('JSON-import mislukt: ongeldig bestandsformaat.');
+      }
+    },
+    [user, showToast]
+  );
+
+  const googleLogin = useCallback(async () => {
+    try {
+      const signedInUser = await signInWithGoogle();
+      setUser(signedInUser);
+      showToast(`Ingelogd als ${signedInUser.email || signedInUser.displayName}.`);
+      await loadFromFirestore();
+    } catch {
+      showToast('Inloggen met Google is geannuleerd of mislukt.');
+    }
+  }, [loadFromFirestore, showToast]);
+
+  const googleLogout = useCallback(async () => {
+    await signOutGoogle();
+    setUser(null);
+    showToast('Uitgelogd bij Google.');
+  }, [showToast]);
+
+  return {
+    films,
+    setFilms,
+    platforms,
+    settings,
+    favorites,
+    playlist,
+    eligibleFilms,
+    excludedByLanguageCount,
+    cartoons,
+    favoriteFilms,
+    playlistFilms,
+    user,
+    storageMode,
+    hydrated,
+    seedingPlatforms,
+    infoFilm,
+    setInfoFilmId,
+    checkProgress,
+    abortCheck: () => {
+      abortCheckRef.current = true;
+    },
+    toast,
+    showToast,
+    loadFromFirestore,
+    updateSettings,
+    saveFilm,
+    deleteFilm,
+    restoreFilm,
+    addTagToFilm,
+    toggleFavorite,
+    togglePlaylist,
+    clearPlaylist,
+    runCheckStale: () => void runAvailabilityCheck(getStaleFilms(), false),
+    runCheckAll: () => void runAvailabilityCheck(films, false),
+    checkSingleFilm,
+    savePlatform,
+    deletePlatform,
+    seedPlatforms,
+    syncAllFilmsToFirestore,
+    purgeBlockedStudios,
+    exportJson,
+    importJson,
+    googleLogin,
+    googleLogout,
+  };
+}

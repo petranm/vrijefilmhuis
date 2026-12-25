@@ -1,0 +1,256 @@
+{
+  "entities": {
+    "Film": {
+      "title": "Film",
+      "description": "Een gecureerde of gevonden film of cartoon in Het Vrije Filmhuis Theater.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unieke film-ID (bijv. Internet Archive identifier of slug)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Titel van de film of cartoon."
+        },
+        "year": {
+          "type": "integer",
+          "description": "Publicatiejaar van de film (1880-2035) of null."
+        },
+        "director": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Naam van de regisseur."
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Hoofdcategorie van de film."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Omschrijving en achtergrondinformatie."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Max 30 leesbare tags voor de film."
+        },
+        "tagsLower": {
+          "type": "array",
+          "description": "Max 30 lowercase tags voor snelle array-contains queries."
+        },
+        "poster": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "URL naar de filmposter of thumbnail."
+        },
+        "pageUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Bronpagina-URL van de film."
+        },
+        "directUrl": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Directe videostream-URL indien bekend."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["ia", "wm", "curated", "custom"],
+          "description": "Herkomst van het filmrecord."
+        },
+        "platformId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Verwijzing naar platform-ID."
+        },
+        "isCartoon": {
+          "type": "boolean",
+          "description": "Geeft aan of dit een tekenfilm/animatie is."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "nl", "silent", "overig"],
+          "description": "Spreektaal van de film."
+        },
+        "subtitleStatus": {
+          "type": "string",
+          "enum": ["not_needed", "en", "nl", "intertitles", "unknown"],
+          "description": "Status van beschikbare ondertiteling."
+        },
+        "manualLanguageOverride": {
+          "type": "boolean",
+          "description": "Handmatige uitzondering op het taalbeleid."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "unavailable", "needs_review"],
+          "description": "Beschikbaarheidsstatus na linkcontrole."
+        },
+        "lastCheckedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Tijdstip van laatste beschikbaarheidscontrole."
+        },
+        "checkHttpStatus": {
+          "type": "integer",
+          "description": "HTTP-statuscode van de laatste controle."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-timestamp van de laatste wijziging."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Zichtbaarheid van het filmcatalogusitem."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID van de gebruiker die het item heeft toegevoegd."
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "director",
+        "category",
+        "description",
+        "tags",
+        "tagsLower",
+        "poster",
+        "pageUrl",
+        "directUrl",
+        "source",
+        "platformId",
+        "isCartoon",
+        "language",
+        "subtitleStatus",
+        "status",
+        "updatedAt",
+        "visibility",
+        "ownerId"
+      ]
+    },
+    "Platform": {
+      "title": "Platform",
+      "description": "Een gratis streamingdienst of filmarchiefplatform.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unieke platform-ID."
+        },
+        "naam": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Naam van het streamingplatform."
+        },
+        "domein": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Domeinnaam van het platform."
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "Hoofd-URL of zoek-URL van het platform."
+        },
+        "categorie": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Categorie van het platform."
+        },
+        "isCartoonPlatform": {
+          "type": "boolean",
+          "description": "Geeft aan of het platform zich richt op cartoons/animatie."
+        },
+        "opmerkingen": {
+          "type": "object",
+          "description": "Gestructureerde opmerkingen over ondertiteling, accountvrij kijken, regiobeperking en algemeen."
+        },
+        "actief": {
+          "type": "boolean",
+          "description": "Of het platform actief is in de zoekmachine en lijst."
+        },
+        "lastCheckedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Tijdstip van laatste bereikbaarheidscontrole."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["online", "unreachable", "unknown"],
+          "description": "Status van het platform."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-timestamp van de laatste wijziging."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Zichtbaarheid van het platformitem."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Firebase Auth UID van de beheerder/eigenaar."
+        }
+      },
+      "required": [
+        "id",
+        "naam",
+        "domein",
+        "url",
+        "categorie",
+        "isCartoonPlatform",
+        "opmerkingen",
+        "actief",
+        "status",
+        "updatedAt",
+        "visibility",
+        "ownerId"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Beheerderstoegang voor Het Vrije Filmhuis Theater.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Rol van de beheerder."
+        }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/vrijefilmhuis_films/{filmId}": {
+      "schema": { "$ref": "#/entities/Film" },
+      "description": "Alle gecureerde en geïndexeerde films en cartoons."
+    },
+    "/vrijefilmhuis_platforms/{platformId}": {
+      "schema": { "$ref": "#/entities/Platform" },
+      "description": "Volledige lijst van gratis streamingplatforms."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Collectie met geautoriseerde beheerders-UIDs."
+    }
+  }
+}

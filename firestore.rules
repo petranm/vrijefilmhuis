@@ -1,0 +1,211 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'petran.han@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidTagList(listVal) {
+      return listVal is list
+        && listVal.size() <= 30
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 60));
+    }
+
+    function isValidOpmerkingen(obj) {
+      return obj is map
+        && obj.keys().hasAll(['ondertiteling', 'accountvrij_kijken', 'regiobeperking', 'algemeen'])
+        && obj.keys().hasOnly(['ondertiteling', 'accountvrij_kijken', 'regiobeperking', 'algemeen'])
+        && isValidString(obj.ondertiteling, 0, 500)
+        && isValidString(obj.accountvrij_kijken, 0, 500)
+        && isValidString(obj.regiobeperking, 0, 500)
+        && isValidString(obj.algemeen, 0, 500);
+    }
+
+    function isValidFilm(data, filmId) {
+      return data.keys().hasAll([
+          'id', 'title', 'director', 'category', 'description',
+          'tags', 'tagsLower', 'poster', 'pageUrl', 'directUrl',
+          'source', 'platformId', 'isCartoon', 'language',
+          'subtitleStatus', 'status', 'updatedAt', 'visibility', 'ownerId'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'year', 'director', 'category', 'description',
+          'tags', 'tagsLower', 'poster', 'pageUrl', 'directUrl',
+          'source', 'platformId', 'isCartoon', 'language',
+          'subtitleStatus', 'manualLanguageOverride', 'status',
+          'lastCheckedAt', 'checkHttpStatus', 'updatedAt', 'visibility', 'ownerId'
+        ])
+        && data.id == filmId
+        && isValidId(data.id)
+        && isValidString(data.title, 1, 300)
+        && (!('year' in data) || data.year == null || (data.year is int && data.year >= 1880 && data.year <= 2035))
+        && isValidString(data.director, 0, 200)
+        && isValidString(data.category, 0, 100)
+        && isValidString(data.description, 0, 4000)
+        && isValidTagList(data.tags)
+        && isValidTagList(data.tagsLower)
+        && isValidString(data.poster, 0, 1000)
+        && isValidString(data.pageUrl, 0, 1000)
+        && isValidString(data.directUrl, 0, 1000)
+        && data.source in ['ia', 'wm', 'curated', 'custom']
+        && isValidString(data.platformId, 0, 128)
+        && data.isCartoon is bool
+        && data.language in ['en', 'nl', 'silent', 'overig']
+        && data.subtitleStatus in ['not_needed', 'en', 'nl', 'intertitles', 'unknown']
+        && (!('manualLanguageOverride' in data) || data.manualLanguageOverride is bool)
+        && data.status in ['active', 'unavailable', 'needs_review']
+        && (!('lastCheckedAt' in data) || data.lastCheckedAt == null || data.lastCheckedAt is timestamp)
+        && (!('checkHttpStatus' in data) || data.checkHttpStatus == null || (data.checkHttpStatus is int && data.checkHttpStatus >= 0 && data.checkHttpStatus <= 999))
+        && data.updatedAt == request.time
+        && data.visibility == 'public'
+        && isValidString(data.ownerId, 1, 128);
+    }
+
+    function isValidPlatform(data, platformId) {
+      return data.keys().hasAll([
+          'id', 'naam', 'domein', 'url', 'categorie',
+          'isCartoonPlatform', 'opmerkingen', 'actief',
+          'status', 'updatedAt', 'visibility', 'ownerId'
+        ])
+        && data.keys().hasOnly([
+          'id', 'naam', 'domein', 'url', 'categorie',
+          'isCartoonPlatform', 'opmerkingen', 'actief',
+          'lastCheckedAt', 'status', 'updatedAt', 'visibility', 'ownerId'
+        ])
+        && data.id == platformId
+        && isValidId(data.id)
+        && isValidString(data.naam, 1, 200)
+        && isValidString(data.domein, 0, 200)
+        && isValidString(data.url, 1, 1000)
+        && isValidString(data.categorie, 0, 100)
+        && data.isCartoonPlatform is bool
+        && isValidOpmerkingen(data.opmerkingen)
+        && data.actief is bool
+        && (!('lastCheckedAt' in data) || data.lastCheckedAt == null || data.lastCheckedAt is timestamp)
+        && data.status in ['online', 'unreachable', 'unknown']
+        && data.updatedAt == request.time
+        && data.visibility == 'public'
+        && isValidString(data.ownerId, 1, 128);
+    }
+
+    // --- Collection 1: vrijefilmhuis_films ---
+    match /vrijefilmhuis_films/{filmId} {
+      allow get: if isValidId(filmId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+
+      allow create: if isVerifiedUser()
+        && isValidId(filmId)
+        && isValidFilm(incoming(), filmId)
+        && incoming().ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(filmId)
+        && isValidFilm(incoming(), filmId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().visibility == existing().visibility
+        && (
+          // Action 1: Owner or Admin full metadata & status edit
+          ((isAdmin() || existing().ownerId == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'year', 'director', 'category', 'description',
+              'tags', 'tagsLower', 'poster', 'pageUrl', 'directUrl',
+              'source', 'platformId', 'isCartoon', 'language',
+              'subtitleStatus', 'manualLanguageOverride', 'status',
+              'lastCheckedAt', 'checkHttpStatus', 'updatedAt'
+            ])) ||
+          // Action 2: Verified user availability link-check update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'lastCheckedAt', 'checkHttpStatus', 'updatedAt'
+          ]) ||
+          // Action 3: Verified user tag enrichment
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tags', 'tagsLower', 'updatedAt'
+          ]) ||
+          // Action 4: Verified user language/subtitle override
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'language', 'subtitleStatus', 'manualLanguageOverride', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(filmId)
+        && (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    // --- Collection 2: vrijefilmhuis_platforms ---
+    match /vrijefilmhuis_platforms/{platformId} {
+      allow get: if isValidId(platformId) && existing().visibility == 'public';
+      allow list: if existing().visibility == 'public';
+
+      allow create: if isVerifiedUser()
+        && isValidId(platformId)
+        && isValidPlatform(incoming(), platformId)
+        && incoming().ownerId == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(platformId)
+        && isValidPlatform(incoming(), platformId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().visibility == existing().visibility
+        && (
+          // Action 1: Owner or Admin platform edit
+          ((isAdmin() || existing().ownerId == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'naam', 'domein', 'url', 'categorie', 'isCartoonPlatform',
+              'opmerkingen', 'actief', 'lastCheckedAt', 'status', 'updatedAt'
+            ])) ||
+          // Action 2: Verified user availability status update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lastCheckedAt', 'status', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(platformId)
+        && (isAdmin() || existing().ownerId == request.auth.uid);
+    }
+
+    // --- Collection 3: admins (read-only self-check; never client-writable) ---
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, create, update, delete: if false;
+    }
+  }
+}

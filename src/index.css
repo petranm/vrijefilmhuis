@@ -1,0 +1,237 @@
+@import "tailwindcss";
+
+:root {
+  --bg-cinema: #090706;
+  --bg-card: #16110e;
+  --bg-elevated: #1e1713;
+  --border-subtle: #332922;
+  --text-cream: #f5efe6;
+  --text-muted: #b5a795;
+  --accent-gold: #e2b659;
+  --velvet-light: #6e0c18;
+  --velvet-dark: #3f050c;
+  --font-serif: "Playfair Display", Georgia, "Times New Roman", serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html {
+  background-color: var(--bg-cinema);
+  color: var(--text-cream);
+  font-family: var(--font-sans);
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: var(--bg-cinema);
+  color: var(--text-cream);
+  min-height: 100dvh;
+  overflow-x: hidden;
+  letter-spacing: 0.008em;
+}
+
+.font-serif-cinema {
+  font-family: var(--font-serif);
+}
+
+.font-mono-cinema {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Explicit Safari / iPad dark-control normalization */
+input,
+select,
+textarea,
+button {
+  -webkit-appearance: none;
+  appearance: none;
+  font-family: inherit;
+}
+
+input[type="text"],
+input[type="search"],
+input[type="url"],
+input[type="number"],
+input[type="email"],
+select,
+textarea {
+  -webkit-appearance: none;
+  appearance: none;
+  background-color: #120d0a;
+  color: #f5efe6;
+  border: 1px solid #332922;
+  border-radius: 0.5rem;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #8c7d6c;
+  opacity: 1;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid #e2b659;
+  outline-offset: 2px;
+}
+
+select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b5a795' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.7rem center;
+  background-size: 1rem;
+  padding-right: 2.25rem;
+}
+
+select option {
+  background-color: #16110e;
+  color: #f5efe6;
+}
+
+/* Custom dark checkbox for iPad/Safari so white boxes never appear */
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  min-width: 1.15rem;
+  background-color: #120d0a;
+  border: 1px solid #4a3c32;
+  border-radius: 0.25rem;
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+input[type="checkbox"]::before {
+  content: "";
+  width: 0.65rem;
+  height: 0.65rem;
+  transform: scale(0);
+  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+  background-color: #090706;
+  clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+}
+
+input[type="checkbox"]:checked {
+  background-color: #e2b659;
+  border-color: #e2b659;
+}
+
+input[type="checkbox"]:checked::before {
+  transform: scale(1);
+}
+
+/* Burgundy Velvet Theater Curtains */
+.velvet-valance {
+  background:
+    repeating-linear-gradient(
+      90deg,
+      #3f050c 0px,
+      #6e0c18 18px,
+      #500811 32px,
+      #2d0308 46px,
+      #6e0c18 62px
+    );
+  box-shadow:
+    inset 0 -10px 18px rgba(0, 0, 0, 0.75),
+    0 6px 18px rgba(0, 0, 0, 0.7);
+  border-bottom: 2px solid rgba(226, 182, 89, 0.35);
+}
+
+.velvet-curtain-left {
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.25) 0%, rgba(0, 0, 0, 0.05) 35%, rgba(0, 0, 0, 0.55) 100%),
+    repeating-linear-gradient(
+      90deg,
+      #3f050c 0px,
+      #6e0c18 22px,
+      #520711 38px,
+      #2d0308 54px,
+      #6e0c18 74px
+    );
+  box-shadow: inset -12px 0 24px rgba(0, 0, 0, 0.65), 6px 0 20px rgba(0, 0, 0, 0.65);
+  transition: transform 900ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.velvet-curtain-right {
+  background:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.25) 0%, rgba(0, 0, 0, 0.05) 35%, rgba(0, 0, 0, 0.55) 100%),
+    repeating-linear-gradient(
+      270deg,
+      #3f050c 0px,
+      #6e0c18 22px,
+      #520711 38px,
+      #2d0308 54px,
+      #6e0c18 74px
+    );
+  box-shadow: inset 12px 0 24px rgba(0, 0, 0, 0.65), -6px 0 20px rgba(0, 0, 0, 0.65);
+  transition: transform 900ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.curtain-left-open {
+  transform: translateX(-86%);
+}
+
+.curtain-right-open {
+  transform: translateX(86%);
+}
+
+.curtain-closed {
+  transform: translateX(0%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .velvet-curtain-left,
+  .velvet-curtain-right {
+    transition: transform 150ms linear;
+  }
+}
+
+/* Thin subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #090706;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #332922;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #4e3f34;
+}
+
+/* Line clamping helper */
+.line-clamp-3 {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Subtitle cue styling inside HTML5 video */
+video::cue {
+  background-color: rgba(9, 7, 6, 0.82);
+  color: #f5efe6;
+  font-family: "DM Sans", sans-serif;
+  font-size: 1rem;
+  line-height: 1.4;
+}
