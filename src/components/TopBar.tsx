@@ -68,11 +68,22 @@ export const TopBar: React.FC<TopBarProps> = ({
   onGoogleLogout,
 }) => {
   const [accountOpen, setAccountOpen] = useState(false);
+  const [isIOSStandalone] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const ua = window.navigator.userAgent;
+    const isIOS =
+      /iPad|iPhone|iPod/.test(ua) ||
+      (window.navigator.platform === 'MacIntel' && window.navigator.maxTouchPoints > 1);
+    const isStandalone =
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true ||
+      window.matchMedia('(display-mode: standalone)').matches;
+    return isIOS && isStandalone;
+  });
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!accountOpen) return;
-    const handlePointerDown = (e: MouseEvent) => {
+    const handlePointerDown = (e: PointerEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setAccountOpen(false);
       }
@@ -80,10 +91,10 @@ export const TopBar: React.FC<TopBarProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setAccountOpen(false);
     };
-    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [accountOpen]);
@@ -179,9 +190,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   const initials = (userName || userEmail || 'G').trim().charAt(0).toUpperCase();
 
   return (
-    <header className="sticky top-0 z-40 bg-[#090706]/95 backdrop-blur-md border-b border-[#332922]">
+    <header
+      className={`sticky top-0 z-40 bg-[#090706]/95 backdrop-blur-md border-b border-[#332922] ${
+        isIOSStandalone ? 'safe-header-ios-standalone' : 'safe-header'
+      }`}
+    >
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6">
-        <div className="flex items-center justify-between gap-3 h-14">
+        <div className="flex items-center justify-between gap-3 min-h-[58px] py-1.5">
           {/* Left: Brand Icon + Wordmark linking back to Theater (index.html) */}
           <a
             href="/index.html"
@@ -324,7 +339,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               aria-label="Instellingen"
               aria-current={activePage === 'instellingen' ? 'page' : undefined}
               title="Instellingen"
-              className={`w-9 h-9 inline-flex items-center justify-center rounded-lg border transition-colors shrink-0 ${
+              className={`w-10 h-10 inline-flex items-center justify-center rounded-lg border transition-colors shrink-0 ${
                 activePage === 'instellingen'
                   ? 'bg-[#e2b659]/15 border-[#e2b659] text-[#e2b659]'
                   : 'bg-[#16110e] border-[#332922] text-[#b5a795] hover:text-[#e2b659] hover:border-[#e2b659]/50'
