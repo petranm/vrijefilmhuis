@@ -32,6 +32,7 @@ import {
   StorageStatusMode,
 } from '../types/cinema';
 import { getLanguageExclusionReason } from '../utils/contentPolicy';
+import { PWAInstallSettingsCard } from './PWAInstallButton';
 
 interface SettingsPageViewProps {
   initialTab: 'taal' | 'controle' | 'firebase';
@@ -166,10 +167,13 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
       <div className="border-b border-[#332922] pb-4">
         <h1 className="font-serif-cinema text-2xl sm:text-3xl text-[#f5efe6]">Instellingen</h1>
         <p className="text-sm text-[#b5a795] mt-1">
-          Beheer taal- en ondertitelingsregels, periodieke beschikbaarheidscontrole en Firebase
-          Firestore-koppeling.
+          Beheer taal- en ondertitelingsregels, periodieke beschikbaarheidscontrole, bureaublad-app
+          en Firebase Firestore-koppeling.
         </p>
       </div>
+
+      {/* App-icoon & bureaublad-installatie */}
+      <PWAInstallSettingsCard />
 
       {/* Section Tabs */}
       <div className="flex items-center gap-1 border-b border-[#332922] overflow-x-auto">
@@ -584,9 +588,10 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
                   </>
                 ) : (
                   <span>
-                    Iedereen kan zonder inloggen films kijken. Log alleen in met Google als
-                    beheerder om wijzigingen en automatische opschoning blijvend in Firebase op te
-                    slaan.
+                    Iedereen kan zonder inloggen films kijken. Log in met Google als beheerder (
+                    <strong className="text-[#f5efe6]">petran.han@gmail.com</strong> — geen apart
+                    wachtwoord nodig) om wijzigingen en automatische opschoning blijvend in Firebase
+                    op te slaan.
                   </span>
                 )}
               </div>

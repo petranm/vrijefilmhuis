@@ -112,6 +112,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
   const [playlist, setPlaylist] = useState<string[]>([]);
 
   const [user, setUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
   const [isCuratorAdmin, setIsCuratorAdmin] = useState<boolean>(false);
   const [firebaseOnline, setFirebaseOnline] = useState<boolean>(false);
   const [cloudMeta, setCloudMeta] = useState<CloudSyncMeta | null>(null);
@@ -1126,6 +1127,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
   );
 
   const googleLogin = useCallback(async () => {
+    setAuthBusy(true);
     try {
       const signedInUser = await signInWithGoogle();
       setUser(signedInUser);
@@ -1139,17 +1141,42 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
           : `Ingelogd als ${signedInUser.email || signedInUser.displayName}.`
       );
       await loadFromFirestore();
-    } catch {
-      showToast('Inloggen met Google is geannuleerd of mislukt.');
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/popup-blocked') {
+        showToast(
+          'Pop-up geblokkeerd door je browser. Sta pop-ups toe voor deze site om met Google in te loggen.'
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        showToast('Inlogvenster van Google is gesloten.');
+      } else if (code === 'auth/unauthorized-domain') {
+        showToast(
+          'Dit domein staat nog niet op de geautoriseerde lijst in Firebase Authentication.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        showToast('Geen netwerkverbinding met Google. Probeer het opnieuw.');
+      } else {
+        showToast('Inloggen met Google is mislukt. Probeer het opnieuw.');
+      }
+    } finally {
+      setAuthBusy(false);
     }
   }, [loadFromFirestore, showToast]);
 
   const googleLogout = useCallback(async () => {
-    await signOutGoogle();
-    setUser(null);
-    setIsCuratorAdmin(false);
-    autoReconciledUidRef.current = null;
-    showToast('Uitgelogd bij Google.');
+    setAuthBusy(true);
+    try {
+      await signOutGoogle();
+      setUser(null);
+      setIsCuratorAdmin(false);
+      autoReconciledUidRef.current = null;
+      showToast('Uitgelogd bij Google.');
+    } finally {
+      setAuthBusy(false);
+    }
   }, [showToast]);
 
   return {
@@ -1165,6 +1192,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     favoriteFilms,
     playlistFilms,
     user,
+    authBusy,
     isCuratorAdmin,
     storageMode,
     cloudMeta,

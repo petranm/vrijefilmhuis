@@ -39,6 +39,13 @@ export const PageShell: React.FC<PageShellProps> = ({
           playlistCount={store.playlistFilms.length}
           favoritesCount={store.favoriteFilms.length}
           platformsCount={store.platforms.filter((p) => p.actief).length}
+          userEmail={store.user?.email ?? null}
+          userName={store.user?.displayName ?? null}
+          userPhotoUrl={store.user?.photoURL ?? null}
+          isAdmin={store.isCuratorAdmin}
+          authBusy={store.authBusy}
+          onGoogleLogin={store.googleLogin}
+          onGoogleLogout={store.googleLogout}
         />
 
         {fullBleedTop}
