@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
-import { SEED_FILMS } from '../data/seedFilms';
+import { RETIRED_DEAD_FILM_IDS, SEED_FILMS } from '../data/seedFilms';
 import { SEED_PLATFORMS } from '../data/seedPlatforms';
 import {
   checkFilmAvailability,
   runBatchAvailabilityCheck,
 } from '../services/archiveService';
 import {
+  CATALOG_SCHEMA_VERSION,
   checkIsCuratorAdmin,
   deleteSingleFilmFromCloud,
   deleteSinglePlatformFromCloud,
@@ -56,6 +57,8 @@ const INITIAL_PROGRESS: LinkCheckProgress = {
   unknown: 0,
   currentTitle: '',
 };
+
+const PERIODIC_CHECK_MS = 30 * 60 * 1000; // Every 30 minutes while app stays open
 
 export const PENDING_PLAY_KEY = 'vfh_pending_play_film';
 
@@ -126,6 +129,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
   const cloudMetaRef = useRef<CloudSyncMeta | null>(cloudMeta);
   const isCuratorAdminRef = useRef<boolean>(false);
   const needsInitialSeedRef = useRef<boolean>(false);
+  const needsDeletePruneRef = useRef<boolean>(false);
   const autoReconciledUidRef = useRef<string | null>(null);
   const abortCheckRef = useRef<boolean>(false);
   const autoCheckedOnceRef = useRef<boolean>(false);
@@ -152,7 +156,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 3800);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
 
   const persistCloudMeta = useCallback((nextMeta: CloudSyncMeta | null) => {
@@ -190,17 +194,25 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         setFirebaseOnline(res.online);
         if (!res.online) return;
 
-        needsInitialSeedRef.current = res.needsInitialSeed;
+        if (res.needsInitialSeed) {
+          needsInitialSeedRef.current = true;
+          if (res.remoteMeta && res.remoteMeta.schemaVersion < CATALOG_SCHEMA_VERSION) {
+            needsDeletePruneRef.current = true;
+          }
+        }
 
         if (res.cacheHit && res.remoteMeta) {
           persistCloudMeta(res.remoteMeta);
-          setLastSyncNote('Actueel via slimme 1-read cache');
+          setLastSyncNote('Actueel via slimme cache');
           return;
         }
 
         if (res.films && res.films.length > 0) {
           setFilms((prev) => {
-            const merged = mergeById(prev, res.films!);
+            const cleanRemote = res.films!.filter((f) => !RETIRED_DEAD_FILM_IDS.has(f.id));
+            const merged = mergeById(prev, cleanRemote).filter(
+              (f) => !RETIRED_DEAD_FILM_IDS.has(f.id)
+            );
             filmsRef.current = merged;
             void idbSaveFilms(merged);
             return merged;
@@ -216,7 +228,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         }
         if (res.remoteMeta) {
           persistCloudMeta(res.remoteMeta);
-          setLastSyncNote('Catalogus bijgewerkt vanuit Firestore');
+          setLastSyncNote('Catalogus bijgewerkt vanuit Firebase');
         }
       } catch {
         // Keep local IndexedDB cache intact
@@ -227,7 +239,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     [persistCloudMeta]
   );
 
-  // Silent background reconciliation: pushes initial seed or queued offline edits as soon as verified user is online
+  // Silent background reconciliation: pushes verified catalog, removes retired/deleted films, flushes queued edits
   const runBackgroundReconcile = useCallback(
     async (opts?: { forceToast?: boolean; allowDeletes?: boolean }) => {
       if (!firebaseOnline || !user?.emailVerified) return;
@@ -238,11 +250,12 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
           platforms: platformsRef.current,
           prevMeta: cloudMetaRef.current,
           isCuratorAdmin: isCuratorAdminRef.current,
-          allowDeletes: opts?.allowDeletes ?? false,
+          allowDeletes: opts?.allowDeletes ?? needsDeletePruneRef.current,
         });
         if (result.synced && result.meta) {
           persistCloudMeta(result.meta);
           needsInitialSeedRef.current = false;
+          needsDeletePruneRef.current = false;
           markPendingSync(false);
           const totalChanges =
             result.writtenFilms +
@@ -251,8 +264,10 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
             result.deletedPlatforms;
           const summary =
             totalChanges > 0
-              ? `Automatisch gesynchroniseerd (${result.writtenFilms} films, ${result.writtenPlatforms} platforms)`
-              : 'Volledig synchroon met Firestore';
+              ? `Automatisch gesynchroniseerd (${result.writtenFilms} films bijgewerkt${
+                  result.deletedFilms > 0 ? `, ${result.deletedFilms} verwijderd` : ''
+                })`
+              : 'Volledig synchroon met Firebase';
           setLastSyncNote(summary);
           if (opts?.forceToast) {
             showToast(summary);
@@ -267,7 +282,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     [firebaseOnline, user, persistCloudMeta, markPendingSync, showToast]
   );
 
-  // Boot: hydrate from IndexedDB immediately, subscribe to auth, check Firestore meta in background
+  // Boot: hydrate from IndexedDB immediately, strip any retired dead film IDs, subscribe to auth, check Firestore meta
   useEffect(() => {
     let active = true;
     initFirebaseClient();
@@ -293,6 +308,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         savedPlaylist,
         savedCloudMeta,
         savedPendingSync,
+        savedSeedVersion,
       ] = await Promise.all([
         idbGetAllFilms(),
         idbGetAllPlatforms(),
@@ -301,19 +317,33 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         idbGetMeta<string[]>('playlist', []),
         idbGetMeta<CloudSyncMeta | null>('cloudMeta', null),
         idbGetMeta<boolean>('pendingCloudSync', false),
+        idbGetMeta<number>('seedCatalogVersion', 1),
       ]);
 
       if (!active) return;
 
+      const cleanSeedFilms = SEED_FILMS.filter((f) => !isBlockedStudio(f));
+      const hadDeadIds = savedFilms.some((f) => RETIRED_DEAD_FILM_IDS.has(f.id));
+      const needsSeedMigration = savedSeedVersion < CATALOG_SCHEMA_VERSION || hadDeadIds;
+
+      const survivingSaved = savedFilms.filter(
+        (f) => !isBlockedStudio(f) && !RETIRED_DEAD_FILM_IDS.has(f.id)
+      );
+
       const mergedFilms =
-        savedFilms.length > 0
-          ? savedFilms.filter((f) => !isBlockedStudio(f))
-          : SEED_FILMS.filter((f) => !isBlockedStudio(f));
+        savedFilms.length === 0
+          ? cleanSeedFilms
+          : needsSeedMigration
+          ? mergeById(cleanSeedFilms, survivingSaved)
+          : survivingSaved;
 
       const mergedPlatforms =
         savedPlatforms.length > 0
           ? savedPlatforms.filter((p) => !isBlockedStudio(p))
           : SEED_PLATFORMS.filter((p) => !isBlockedStudio(p));
+
+      const cleanFavs = savedFavs.filter((id) => !RETIRED_DEAD_FILM_IDS.has(id));
+      const cleanPlaylist = savedPlaylist.filter((id) => !RETIRED_DEAD_FILM_IDS.has(id));
 
       filmsRef.current = mergedFilms;
       platformsRef.current = mergedPlatforms;
@@ -322,12 +352,26 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
       setFilms(mergedFilms);
       setPlatforms(mergedPlatforms);
       setSettings({ ...DEFAULT_SETTINGS, ...savedSettings });
-      setFavorites(new Set(savedFavs));
-      setPlaylist(savedPlaylist);
+      setFavorites(new Set(cleanFavs));
+      setPlaylist(cleanPlaylist);
       setCloudMeta(savedCloudMeta);
-      setPendingCloudSync(Boolean(savedPendingSync));
 
-      if (savedFilms.length === 0) void idbSaveFilms(mergedFilms);
+      if (savedFilms.length === 0 || needsSeedMigration) {
+        void idbSaveFilms(mergedFilms);
+        void idbSetMeta('seedCatalogVersion', CATALOG_SCHEMA_VERSION);
+        if (cleanFavs.length !== savedFavs.length) void idbSetMeta('favorites', cleanFavs);
+        if (cleanPlaylist.length !== savedPlaylist.length)
+          void idbSetMeta('playlist', cleanPlaylist);
+        if (needsSeedMigration) {
+          needsInitialSeedRef.current = true;
+          needsDeletePruneRef.current = true;
+          setPendingCloudSync(true);
+          void idbSetMeta('pendingCloudSync', true);
+        }
+      } else {
+        setPendingCloudSync(Boolean(savedPendingSync));
+      }
+
       if (savedPlatforms.length === 0) void idbSavePlatforms(mergedPlatforms);
 
       setHydrated(true);
@@ -348,6 +392,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
       needsInitialSeedRef.current ||
       pendingCloudSync ||
       !cloudMetaRef.current ||
+      cloudMetaRef.current.schemaVersion < CATALOG_SCHEMA_VERSION ||
       (cloudMetaRef.current.filmsCount === 0 && filmsRef.current.length > 0) ||
       (cloudMetaRef.current.platformsCount === 0 && platformsRef.current.length > 0);
 
@@ -359,7 +404,14 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
   }, [hydrated, firebaseOnline, user, isCuratorAdmin, pendingCloudSync, runBackgroundReconcile]);
 
   const eligibleFilms = useMemo(
-    () => films.filter((f) => !isBlockedStudio(f) && isFilmAllowedByLanguage(f, settings)),
+    () =>
+      films.filter(
+        (f) =>
+          !isBlockedStudio(f) &&
+          !RETIRED_DEAD_FILM_IDS.has(f.id) &&
+          f.status !== 'unavailable' &&
+          isFilmAllowedByLanguage(f, settings)
+      ),
     [films, settings]
   );
 
@@ -431,8 +483,44 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     [user, firebaseOnline, showToast, persistCloudMeta, markPendingSync]
   );
 
+  /**
+   * Playability gate: checks that a film genuinely exists AND has a playable video
+   * stream BEFORE admitting it into the database (IndexedDB + Firestore).
+   */
+  const addFilmWithVerification = useCallback(
+    async (rawFilm: Film): Promise<boolean> => {
+      if (isBlockedStudio(rawFilm)) {
+        showToast('Geblokkeerde studio (Mosfilm/Lenfilm/5tvrussia) geweigerd.');
+        return false;
+      }
+      showToast(`Afspeelbaarheid controleren van "${rawFilm.title}"…`);
+      const check = await checkFilmAvailability(rawFilm);
+      if (check.outcome === 'unavailable') {
+        showToast(
+          `"${rawFilm.title}" bestaat niet meer of is niet afspeelbaar en wordt niet in de database opgenomen.`
+        );
+        return false;
+      }
+
+      const nowIso = new Date().toISOString();
+      await saveFilm(
+        {
+          ...rawFilm,
+          status: 'active',
+          lastCheckedAt: nowIso,
+          checkHttpStatus: check.httpStatus,
+          updatedAt: nowIso,
+        },
+        true
+      );
+      showToast(`"${rawFilm.title}" gecontroleerd en toegevoegd aan de database.`);
+      return true;
+    },
+    [saveFilm, showToast]
+  );
+
   const deleteFilm = useCallback(
-    async (filmId: string) => {
+    async (filmId: string, opts?: { silent?: boolean }) => {
       let nextCount = filmsRef.current.length;
       setFilms((prev) => {
         const next = prev.filter((f) => f.id !== filmId);
@@ -465,14 +553,28 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
           });
           if (nextMeta) persistCloudMeta(nextMeta);
         } catch {
+          needsDeletePruneRef.current = true;
           markPendingSync(true);
         }
       } else {
+        needsDeletePruneRef.current = true;
         markPendingSync(true);
       }
-      showToast('Film verwijderd uit de index.');
+      if (!opts?.silent) {
+        showToast('Film verwijderd uit de database.');
+      }
     },
     [user, firebaseOnline, showToast, persistCloudMeta, markPendingSync]
+  );
+
+  const removeUnplayableFilm = useCallback(
+    async (film: Film) => {
+      await deleteFilm(film.id, { silent: true });
+      showToast(
+        `"${film.title}" is niet meer afspeelbaar en is automatisch uit de database verwijderd.`
+      );
+    },
+    [deleteFilm, showToast]
   );
 
   const restoreFilm = useCallback(
@@ -529,6 +631,10 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     void idbSetMeta('playlist', []);
   }, []);
 
+  /**
+   * Availability checker that AUTOMATICALLY REMOVES any film that no longer exists
+   * or has no playable video stream (both locally and in Firebase Firestore).
+   */
   const runAvailabilityCheck = useCallback(
     async (targetFilms: Film[], silent = false) => {
       if (checkProgress.running) return;
@@ -543,12 +649,39 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         status: Film['status'];
         checkHttpStatus: number | null;
       }> = [];
+      const deleteIds: string[] = [];
 
       const result = await runBatchAvailabilityCheck(
         targetFilms,
         settings.checkBatchSize,
         async (filmId, status, httpStatus) => {
           const nowIso = new Date().toISOString();
+
+          if (status === 'unavailable') {
+            // Auto-prune dead/unplayable film from state, IndexedDB, playlist & favorites
+            deleteIds.push(filmId);
+            setFilms((prev) => {
+              const next = prev.filter((f) => f.id !== filmId);
+              filmsRef.current = next;
+              return next;
+            });
+            setPlaylist((prev) => {
+              if (!prev.includes(filmId)) return prev;
+              const next = prev.filter((id) => id !== filmId);
+              void idbSetMeta('playlist', next);
+              return next;
+            });
+            setFavorites((prev) => {
+              if (!prev.has(filmId)) return prev;
+              const next = new Set(prev);
+              next.delete(filmId);
+              void idbSetMeta('favorites', Array.from(next));
+              return next;
+            });
+            await idbDeleteFilm(filmId);
+            return;
+          }
+
           let updatedFilm: Film | null = null;
           setFilms((prev) => {
             const next = prev.map((f) => {
@@ -574,28 +707,40 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         () => abortCheckRef.current
       );
 
-      // Commit all availability updates + meta timestamp in ONE atomic writeBatch
-      if (batchUpdates.length > 0) {
+      // Commit all availability updates + deletions + meta timestamp in ONE atomic writeBatch
+      if (batchUpdates.length > 0 || deleteIds.length > 0) {
         if (user?.emailVerified && firebaseOnline) {
           try {
             const nextMeta = await syncAvailabilityBatchToCloud({
               checkedUpdates: batchUpdates,
+              deleteIds,
               totalFilmsCount: filmsRef.current.length,
               platformsCount: platformsRef.current.length,
               prevMeta: cloudMetaRef.current,
+              isCuratorAdmin: isCuratorAdminRef.current,
             });
             if (nextMeta) persistCloudMeta(nextMeta);
           } catch {
+            if (deleteIds.length > 0) needsDeletePruneRef.current = true;
             markPendingSync(true);
           }
         } else {
+          if (deleteIds.length > 0) needsDeletePruneRef.current = true;
           markPendingSync(true);
         }
       }
 
       if (!silent) {
         showToast(
-          `Controle voltooid: ${result.active} actief, ${result.unavailable} niet beschikbaar, ${result.unknown} onbekend.`
+          `Controle voltooid: ${result.active} afspeelbaar${
+            deleteIds.length > 0
+              ? `, ${deleteIds.length} onafspeelbare film(s) automatisch verwijderd`
+              : ''
+          }${result.unknown > 0 ? `, ${result.unknown} onbekend` : ''}.`
+        );
+      } else if (deleteIds.length > 0) {
+        showToast(
+          `${deleteIds.length} onafspeelbare film(s) zijn automatisch uit de database verwijderd.`
         );
       }
     },
@@ -612,28 +757,41 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
 
   const getStaleFilms = useCallback(() => {
     const cutoffMs = Date.now() - settings.checkIntervalDays * 24 * 60 * 60 * 1000;
-    return films.filter((f) => {
+    return filmsRef.current.filter((f) => {
       if (!f.lastCheckedAt) return true;
       const t = new Date(f.lastCheckedAt).getTime();
       return Number.isNaN(t) || t < cutoffMs;
     });
-  }, [films, settings.checkIntervalDays]);
+  }, [settings.checkIntervalDays]);
 
+  // Automatic startup stale check + recurring periodic check every 30 minutes
   useEffect(() => {
-    if (!enableBackgroundCheck || !hydrated || !settings.autoCheckEnabled || autoCheckedOnceRef.current) {
+    if (!enableBackgroundCheck || !hydrated || !settings.autoCheckEnabled) {
       return;
     }
-    const stale = getStaleFilms();
-    if (stale.length === 0) {
-      autoCheckedOnceRef.current = true;
-      return;
+
+    let startupTimer: number | null = null;
+    if (!autoCheckedOnceRef.current) {
+      startupTimer = window.setTimeout(() => {
+        autoCheckedOnceRef.current = true;
+        const stale = getStaleFilms();
+        if (stale.length > 0) {
+          void runAvailabilityCheck(stale.slice(0, Math.min(settings.checkBatchSize, 8)), true);
+        }
+      }, 4500);
     }
-    const timer = window.setTimeout(() => {
-      autoCheckedOnceRef.current = true;
-      const firstBatch = stale.slice(0, Math.min(settings.checkBatchSize, 6));
-      void runAvailabilityCheck(firstBatch, true);
-    }, 4500);
-    return () => window.clearTimeout(timer);
+
+    const intervalId = window.setInterval(() => {
+      const stale = getStaleFilms();
+      if (stale.length > 0) {
+        void runAvailabilityCheck(stale.slice(0, Math.min(settings.checkBatchSize, 8)), true);
+      }
+    }, PERIODIC_CHECK_MS);
+
+    return () => {
+      if (startupTimer) window.clearTimeout(startupTimer);
+      window.clearInterval(intervalId);
+    };
   }, [
     enableBackgroundCheck,
     hydrated,
@@ -646,6 +804,13 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
   const checkSingleFilm = useCallback(
     async (film: Film) => {
       const res = await checkFilmAvailability(film);
+      if (res.outcome === 'unavailable') {
+        await deleteFilm(film.id, { silent: true });
+        showToast(
+          `"${film.title}" bestaat niet meer of is niet afspeelbaar en is uit de database verwijderd.`
+        );
+        return;
+      }
       const nowIso = new Date().toISOString();
       await saveFilm(
         {
@@ -659,13 +824,11 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
       );
       showToast(
         res.outcome === 'active'
-          ? `"${film.title}" is actief en afspeelbaar.`
-          : res.outcome === 'unavailable'
-          ? `"${film.title}" is gemarkeerd als niet meer beschikbaar.`
-          : `Status van "${film.title}" kon niet door CORS worden bevestigd.`
+          ? `"${film.title}" bestaat en is afspeelbaar.`
+          : `Status van "${film.title}" kon tijdelijk niet worden bevestigd.`
       );
     },
-    [saveFilm, showToast]
+    [deleteFilm, saveFilm, showToast]
   );
 
   const savePlatform = useCallback(
@@ -703,7 +866,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
       } else {
         markPendingSync(true);
       }
-      showToast(`Platform "${clean.naam}" opgeslagen (synchroniseert automatisch zodra verbonden).`);
+      showToast(`Platform "${clean.naam}" opgeslagen.`);
     },
     [user, firebaseOnline, showToast, persistCloudMeta, markPendingSync]
   );
@@ -729,9 +892,11 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
           });
           if (nextMeta) persistCloudMeta(nextMeta);
         } catch {
+          needsDeletePruneRef.current = true;
           markPendingSync(true);
         }
       } else {
+        needsDeletePruneRef.current = true;
         markPendingSync(true);
       }
       showToast('Platform verwijderd.');
@@ -759,7 +924,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
           persistCloudMeta(res.meta);
           markPendingSync(false);
         }
-        showToast(`${cleanSeed.length} gratis platforms bijgewerkt in Firestore & lokale cache.`);
+        showToast(`${cleanSeed.length} gratis platforms bijgewerkt.`);
       } else {
         markPendingSync(true);
         showToast(`${cleanSeed.length} gratis platforms hersteld in lokale cache.`);
@@ -779,10 +944,10 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     }
     if (!user?.emailVerified) {
       await loadFromFirestore({ forceRefresh: true });
-      showToast('Catalogus ververst uit Firestore.');
+      showToast('Catalogus ververst uit Firebase.');
       return;
     }
-    await runBackgroundReconcile({ forceToast: true });
+    await runBackgroundReconcile({ forceToast: true, allowDeletes: true });
   }, [firebaseOnline, user, loadFromFirestore, runBackgroundReconcile, showToast]);
 
   const purgeBlockedStudios = useCallback(async (): Promise<number> => {
@@ -823,9 +988,11 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
           });
           if (res.synced && res.meta) persistCloudMeta(res.meta);
         } catch {
+          needsDeletePruneRef.current = true;
           markPendingSync(true);
         }
       } else {
+        needsDeletePruneRef.current = true;
         markPendingSync(true);
       }
     }
@@ -865,13 +1032,36 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         const rawPlatforms = Array.isArray(parsed) ? [] : parsed.platforms || [];
 
         let blockedCount = 0;
-        const acceptedFilms: Film[] = [];
+        let unplayableCount = 0;
+        const candidateFilms: Film[] = [];
         for (const item of rawFilms) {
           if (isBlockedStudio(item)) {
             blockedCount += 1;
             continue;
           }
-          acceptedFilms.push(sanitizeFilm(item, user?.uid || 'local'));
+          candidateFilms.push(sanitizeFilm(item, user?.uid || 'local'));
+        }
+
+        // Verify playability before admitting imported films into the database
+        const acceptedFilms: Film[] = [];
+        for (let i = 0; i < candidateFilms.length; i += 6) {
+          const chunk = candidateFilms.slice(i, i + 6);
+          const checks = await Promise.all(
+            chunk.map(async (f) => ({ film: f, check: await checkFilmAvailability(f) }))
+          );
+          const nowIso = new Date().toISOString();
+          for (const { film, check } of checks) {
+            if (check.outcome === 'unavailable') {
+              unplayableCount += 1;
+            } else {
+              acceptedFilms.push({
+                ...film,
+                status: 'active',
+                lastCheckedAt: nowIso,
+                checkHttpStatus: check.httpStatus,
+              });
+            }
+          }
         }
 
         const acceptedPlatforms: Platform[] = [];
@@ -922,9 +1112,11 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
         }
 
         showToast(
-          `Geïmporteerd: ${acceptedFilms.length} films${
+          `Geïmporteerd: ${acceptedFilms.length} afspeelbare films${
             acceptedPlatforms.length > 0 ? `, ${acceptedPlatforms.length} platforms` : ''
-          }${blockedCount > 0 ? ` (${blockedCount} geblokkeerde studio-items geweerd)` : ''}.`
+          }${unplayableCount > 0 ? ` (${unplayableCount} onafspeelbaar geweigerd)` : ''}${
+            blockedCount > 0 ? ` (${blockedCount} geblokkeerde studio’s geweerd)` : ''
+          }.`
         );
       } catch {
         showToast('JSON-import mislukt: ongeldig bestandsformaat.');
@@ -943,7 +1135,7 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
       autoReconciledUidRef.current = null;
       showToast(
         isAdmin
-          ? `Ingelogd als curator (${signedInUser.email}). Synchronisatie loopt op de achtergrond.`
+          ? `Ingelogd als beheerder (${signedInUser.email}). Synchronisatie loopt op de achtergrond.`
           : `Ingelogd als ${signedInUser.email || signedInUser.displayName}.`
       );
       await loadFromFirestore();
@@ -992,14 +1184,16 @@ export function useCinemaStore(options?: { enableBackgroundCheck?: boolean }) {
     loadFromFirestore,
     updateSettings,
     saveFilm,
+    addFilmWithVerification,
     deleteFilm,
+    removeUnplayableFilm,
     restoreFilm,
     addTagToFilm,
     toggleFavorite,
     togglePlaylist,
     clearPlaylist,
     runCheckStale: () => void runAvailabilityCheck(getStaleFilms(), false),
-    runCheckAll: () => void runAvailabilityCheck(films, false),
+    runCheckAll: () => void runAvailabilityCheck(filmsRef.current, false),
     checkSingleFilm,
     savePlatform,
     deletePlatform,

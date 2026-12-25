@@ -1,6 +1,5 @@
 import React from 'react';
 import { Settings } from 'lucide-react';
-import { StorageStatusMode } from '../types/cinema';
 
 export type ActivePageKey =
   | 'theater'
@@ -21,10 +20,6 @@ interface TopBarProps {
   playlistCount: number;
   favoritesCount: number;
   platformsCount: number;
-  storageMode: StorageStatusMode;
-  userEmail: string | null;
-  isSyncingCloud?: boolean;
-  isCuratorAdmin?: boolean;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -35,10 +30,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   playlistCount,
   favoritesCount,
   platformsCount,
-  storageMode,
-  userEmail,
-  isSyncingCloud = false,
-  isCuratorAdmin = false,
 }) => {
   const linkClass = (isActive: boolean) =>
     `px-2.5 py-1.5 text-xs sm:text-[13px] font-medium whitespace-nowrap shrink-0 rounded-md transition-colors ${
@@ -46,24 +37,6 @@ export const TopBar: React.FC<TopBarProps> = ({
         ? 'text-[#e2b659] bg-[#e2b659]/12'
         : 'text-[#b5a795] hover:text-[#f5efe6] hover:bg-[#1e1713]'
     }`;
-
-  const statusText = isSyncingCloud
-    ? 'Synchroniseren…'
-    : storageMode === 'firebase-connected'
-    ? isCuratorAdmin
-      ? 'Firebase · Curator'
-      : 'Firebase actief'
-    : storageMode === 'firebase-readonly'
-    ? 'Firebase (lezen)'
-    : 'Lokaal (IDB)';
-
-  const statusDotClass = isSyncingCloud
-    ? 'bg-[#e2b659] animate-pulse'
-    : storageMode === 'firebase-connected'
-    ? 'bg-emerald-400'
-    : storageMode === 'firebase-readonly'
-    ? 'bg-[#e2b659]'
-    : 'bg-[#b5a795]';
 
   const navItems = (
     <>
@@ -171,21 +144,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             {navItems}
           </nav>
 
-          {/* Right: Live Firebase/Local Status Pill + Settings Page Link */}
-          <div className="flex items-center gap-2 shrink-0">
-            <a
-              href="/instellingen.html?tab=firebase"
-              title={
-                userEmail
-                  ? `Ingelogd als ${userEmail} — Klik voor Firebase & Index`
-                  : 'Klik om Firebase-verbinding of Google-login te beheren'
-              }
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#16110e] border border-[#332922] hover:border-[#e2b659]/60 text-xs text-[#f5efe6] whitespace-nowrap shrink-0 transition-colors"
-            >
-              <span className={`w-2 h-2 rounded-full ${statusDotClass}`} aria-hidden="true" />
-              <span>{statusText}</span>
-            </a>
-
+          {/* Right: Clean Settings Gear Link (Firebase runs silently in the background) */}
+          <div className="flex items-center shrink-0">
             <a
               href="/instellingen.html"
               aria-label="Instellingen"

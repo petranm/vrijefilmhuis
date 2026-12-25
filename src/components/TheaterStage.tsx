@@ -7,6 +7,7 @@ import {
   Maximize2,
   Play,
   Plus,
+  Shuffle,
   SkipForward,
   Square,
   Subtitles,
@@ -14,6 +15,7 @@ import {
 import { STAGE_STANDBY_IMAGE } from '../data/seedFilms';
 import { resolveFilmStream } from '../services/archiveService';
 import { Film, ResolvedStream } from '../types/cinema';
+import { FilmPoster } from './FilmPoster';
 
 interface TheaterStageProps {
   film: Film | null;
@@ -22,11 +24,13 @@ interface TheaterStageProps {
   isInPlaylist: boolean;
   marathonMode: boolean;
   onStartStandby: () => void;
+  onPickRandom: () => void;
   onStop: () => void;
   onNext: () => void;
   onToggleFavorite: (filmId: string) => void;
   onTogglePlaylist: (filmId: string) => void;
   onOpenInfo: (film: Film) => void;
+  onFilmUnplayable?: (film: Film) => void;
 }
 
 export const TheaterStage: React.FC<TheaterStageProps> = ({
@@ -36,14 +40,17 @@ export const TheaterStage: React.FC<TheaterStageProps> = ({
   isInPlaylist,
   marathonMode,
   onStartStandby,
+  onPickRandom,
   onStop,
   onNext,
   onToggleFavorite,
   onTogglePlaylist,
   onOpenInfo,
+  onFilmUnplayable,
 }) => {
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const reportedBrokenIdRef = useRef<string | null>(null);
 
   const [stream, setStream] = useState<ResolvedStream | null>(null);
   const [loadingStream, setLoadingStream] = useState(false);
@@ -86,6 +93,16 @@ export const TheaterStage: React.FC<TheaterStageProps> = ({
       setStream(resolved);
       setLoadingStream(false);
       setCcEnabled(resolved.tracks.length > 0);
+
+      // If the film no longer exists or has no playable stream, auto-remove it and move on
+      if (
+        resolved.mode === 'none' &&
+        onFilmUnplayable &&
+        reportedBrokenIdRef.current !== film.id
+      ) {
+        reportedBrokenIdRef.current = film.id;
+        onFilmUnplayable(film);
+      }
     });
 
     return () => {
@@ -219,6 +236,13 @@ export const TheaterStage: React.FC<TheaterStageProps> = ({
                     onError={() => {
                       if (stream.embedUrl) {
                         setFallbackIframe(true);
+                      } else if (
+                        film &&
+                        onFilmUnplayable &&
+                        reportedBrokenIdRef.current !== film.id
+                      ) {
+                        reportedBrokenIdRef.current = film.id;
+                        onFilmUnplayable(film);
                       }
                     }}
                     onEnded={() => {
@@ -256,8 +280,7 @@ export const TheaterStage: React.FC<TheaterStageProps> = ({
                   <div className="text-center max-w-md space-y-4 px-4">
                     <p className="font-serif-cinema text-xl text-[#f5efe6]">{film.title}</p>
                     <p className="text-sm text-[#b5a795]">
-                      Voor deze titel is geen directe HTML5-stream beschikbaar. Open de bronpagina
-                      om de film direct bij het archief te bekijken.
+                      Deze film is niet meer afspeelbaar en wordt automatisch overgeslagen.
                     </p>
                     {film.pageUrl && (
                       <a
@@ -291,28 +314,60 @@ export const TheaterStage: React.FC<TheaterStageProps> = ({
               }`}
             />
 
-            {/* Standby Center Overlay (above closed curtains) */}
+            {/* Standby Random-Film Showcase Overlay (above closed curtains) */}
             {!curtainsOpen && (
-              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center text-center px-6 bg-radial from-black/25 via-black/35 to-black/65">
-                <p className="text-xs tracking-[0.2em] uppercase text-[#e2b659] mb-2">
-                  Arthouse & Publiek Domein
-                </p>
-                <h1 className="font-serif-cinema text-2xl sm:text-4xl font-semibold text-[#f5efe6] max-w-2xl leading-tight [text-wrap:balance]">
-                  {film ? film.title : 'De zaal is gereed voor de voorstelling'}
-                </h1>
-                <p className="text-xs sm:text-sm text-[#f5efe6]/80 mt-2.5 max-w-lg">
-                  {film
-                    ? `${film.year || 'Jaar onbekend'} · ${film.director} · ${film.category}`
-                    : 'Kies een klassieker of vintage cartoon uit het programma hieronder, of open het doek voor een directe voorstelling.'}
-                </p>
-                <button
-                  type="button"
-                  onClick={onStartStandby}
-                  className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#e2b659] text-[#090706] font-semibold text-sm hover:bg-[#ecd088] transition-colors shadow-lg cursor-pointer"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>{film ? 'Open doek & speel af' : 'Start willekeurige voorstelling'}</span>
-                </button>
+              <div className="absolute inset-0 z-20 flex items-center justify-center px-4 sm:px-8 bg-radial from-black/30 via-black/45 to-black/75">
+                <div className="max-w-3xl w-full flex flex-col sm:flex-row items-center justify-center gap-5 sm:gap-7 text-center sm:text-left">
+                  {film && (
+                    <div className="hidden sm:block w-36 md:w-44 shrink-0 rounded-lg overflow-hidden border border-[#e2b659]/40 shadow-[0_14px_34px_rgba(0,0,0,0.75)]">
+                      <FilmPoster
+                        src={film.poster}
+                        alt={film.title}
+                        isCartoon={film.isCartoon}
+                        aspectClass="aspect-[3/4]"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex flex-col items-center sm:items-start max-w-xl">
+                    <p className="text-[11px] sm:text-xs tracking-[0.22em] uppercase text-[#e2b659] mb-2">
+                      Willekeurige voorstelling
+                    </p>
+                    <h1 className="font-serif-cinema text-2xl sm:text-3xl md:text-4xl font-semibold text-[#f5efe6] leading-tight [text-wrap:balance]">
+                      {film ? film.title : 'De zaal is gereed voor de voorstelling'}
+                    </h1>
+                    <p className="text-xs sm:text-sm text-[#e2b659]/90 mt-2">
+                      {film
+                        ? `${film.year || 'Jaar onbekend'} · ${film.director} · ${film.category}`
+                        : 'Open het doek voor een directe voorstelling uit het archief.'}
+                    </p>
+                    {film?.description && (
+                      <p className="hidden md:line-clamp-2 text-xs sm:text-sm text-[#f5efe6]/80 mt-2.5 leading-relaxed">
+                        {film.description}
+                      </p>
+                    )}
+
+                    <div className="mt-5 flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={onStartStandby}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#e2b659] text-[#090706] font-semibold text-sm hover:bg-[#ecd088] transition-colors shadow-lg cursor-pointer"
+                      >
+                        <Play className="w-4 h-4 fill-current" />
+                        <span>Open doek &amp; speel af</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={onPickRandom}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#16110e]/90 border border-[#e2b659]/45 text-[#f5efe6] hover:border-[#e2b659] hover:text-[#e2b659] text-sm font-medium transition-colors shadow-md cursor-pointer"
+                      >
+                        <Shuffle className="w-4 h-4" />
+                        <span>Andere willekeurige film</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </div>

@@ -24,6 +24,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import defaultFirebaseConfig from '../../firebase-applet-config.json';
+import { RETIRED_DEAD_FILM_IDS } from '../data/seedFilms';
 import { CloudSyncMeta, Film, Platform } from '../types/cinema';
 import { isBlockedStudio, sanitizeFilm, sanitizePlatform } from '../utils/contentPolicy';
 
@@ -69,7 +70,7 @@ export const COLLECTION_FILMS = 'vrijefilmhuis_films';
 export const COLLECTION_PLATFORMS = 'vrijefilmhuis_platforms';
 export const COLLECTION_META = 'vrijefilmhuis_meta';
 export const META_DOC_ID = 'main';
-export const CATALOG_SCHEMA_VERSION = 1;
+export const CATALOG_SCHEMA_VERSION = 2;
 const BATCH_CHUNK_SIZE = 320;
 
 let activeApp: FirebaseApp | null = null;
@@ -390,7 +391,7 @@ export async function fetchFilmsFromFirestore(): Promise<Film[]> {
         },
         ownerId
       );
-      if (!isBlockedStudio(film)) {
+      if (!isBlockedStudio(film) && !RETIRED_DEAD_FILM_IDS.has(film.id)) {
         films.push(film);
       }
     });
@@ -494,9 +495,11 @@ export async function loadCatalogFromCloud(params: {
     }
 
     const remoteMeta = parseMetaDoc(metaSnap.data() as Record<string, unknown>);
+    const schemaOutdated = remoteMeta.schemaVersion < CATALOG_SCHEMA_VERSION;
 
     const filmsFresh =
       !forceRefresh &&
+      !schemaOutdated &&
       remoteMeta.filmsLastUpdated > 0 &&
       localMeta?.storageSource === 'firestore' &&
       localMeta.filmsLastUpdated === remoteMeta.filmsLastUpdated &&
@@ -505,6 +508,7 @@ export async function loadCatalogFromCloud(params: {
 
     const platformsFresh =
       !forceRefresh &&
+      !schemaOutdated &&
       remoteMeta.platformsLastUpdated > 0 &&
       localMeta?.storageSource === 'firestore' &&
       localMeta.platformsLastUpdated === remoteMeta.platformsLastUpdated &&
@@ -532,6 +536,7 @@ export async function loadCatalogFromCloud(params: {
     if (platformsFresh) seedKnownRemoteIdsFromCache([], localPlatforms);
 
     const needsInitialSeed =
+      schemaOutdated ||
       (remoteMeta.filmsCount === 0 && localFilms.length > 0) ||
       (remoteMeta.platformsCount === 0 && localPlatforms.length > 0);
 
@@ -858,8 +863,8 @@ export async function deleteSinglePlatformFromCloud(params: {
 }
 
 /**
- * Quota-efficient batched availability sync: commits all link-checked films
- * + updates /vrijefilmhuis_meta/main in a single atomic writeBatch.
+ * Quota-efficient batched availability sync: commits all link-checked films,
+ * deletes any unplayable/missing film IDs, and updates /vrijefilmhuis_meta/main atomically.
  */
 export async function syncAvailabilityBatchToCloud(params: {
   checkedUpdates: Array<{
@@ -867,13 +872,20 @@ export async function syncAvailabilityBatchToCloud(params: {
     status: Film['status'];
     checkHttpStatus: number | null;
   }>;
+  deleteIds?: string[];
   totalFilmsCount: number;
   platformsCount: number;
   prevMeta: CloudSyncMeta | null;
+  isCuratorAdmin?: boolean;
 }): Promise<CloudSyncMeta | null> {
   const { db, auth } = initFirebaseClient();
   const uid = auth.currentUser?.uid;
-  if (!uid || !auth.currentUser?.emailVerified || params.checkedUpdates.length === 0) {
+  const deleteIds = params.deleteIds || [];
+  if (
+    !uid ||
+    !auth.currentUser?.emailVerified ||
+    (params.checkedUpdates.length === 0 && deleteIds.length === 0)
+  ) {
     return null;
   }
 
@@ -889,31 +901,59 @@ export async function syncAvailabilityBatchToCloud(params: {
   };
 
   try {
-    const updates = params.checkedUpdates.filter((u) => !isBlockedStudio(u.film));
-    for (let i = 0; i < updates.length; i += BATCH_CHUNK_SIZE) {
-      const chunk = updates.slice(i, i + BATCH_CHUNK_SIZE);
+    type AvailOp =
+      | { kind: 'update'; film: Film; status: Film['status']; checkHttpStatus: number | null }
+      | { kind: 'delete'; id: string };
+
+    const ops: AvailOp[] = [];
+    for (const item of params.checkedUpdates) {
+      if (!isBlockedStudio(item.film)) {
+        ops.push({
+          kind: 'update',
+          film: item.film,
+          status: item.status,
+          checkHttpStatus: item.checkHttpStatus,
+        });
+      }
+    }
+    for (const id of deleteIds) {
+      const owner = knownFilmOwners.get(id);
+      if (!owner || params.isCuratorAdmin || owner === uid) {
+        ops.push({ kind: 'delete', id });
+      }
+    }
+
+    if (ops.length === 0) return null;
+
+    for (let i = 0; i < ops.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + BATCH_CHUNK_SIZE);
       const batch = writeBatch(db);
-      for (const item of chunk) {
-        const ref = doc(db, COLLECTION_FILMS, item.film.id);
-        if (knownFilmOwners.has(item.film.id)) {
-          batch.update(ref, {
-            status: item.status,
-            lastCheckedAt: serverTimestamp(),
-            checkHttpStatus: item.checkHttpStatus,
-            updatedAt: serverTimestamp(),
-          });
+      for (const op of chunk) {
+        if (op.kind === 'delete') {
+          batch.delete(doc(db, COLLECTION_FILMS, op.id));
+          knownFilmOwners.delete(op.id);
         } else {
-          const payload = buildFilmFirestorePayload(
-            { ...item.film, status: item.status, checkHttpStatus: item.checkHttpStatus },
-            uid,
-            undefined,
-            true
-          );
-          batch.set(ref, payload);
-          knownFilmOwners.set(item.film.id, payload.ownerId);
+          const ref = doc(db, COLLECTION_FILMS, op.film.id);
+          if (knownFilmOwners.has(op.film.id)) {
+            batch.update(ref, {
+              status: op.status,
+              lastCheckedAt: serverTimestamp(),
+              checkHttpStatus: op.checkHttpStatus,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const payload = buildFilmFirestorePayload(
+              { ...op.film, status: op.status, checkHttpStatus: op.checkHttpStatus },
+              uid,
+              undefined,
+              true
+            );
+            batch.set(ref, payload);
+            knownFilmOwners.set(op.film.id, payload.ownerId);
+          }
         }
       }
-      if (i + BATCH_CHUNK_SIZE >= updates.length) {
+      if (i + BATCH_CHUNK_SIZE >= ops.length) {
         batch.set(doc(db, COLLECTION_META, META_DOC_ID), buildMetaPayload(nextMeta, uid));
       }
       await batch.commit();

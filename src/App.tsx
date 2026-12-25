@@ -5,6 +5,13 @@ import { PENDING_PLAY_KEY, useCinemaStore } from './hooks/useCinemaStore';
 import { Film } from './types/cinema';
 import { isBlockedStudio } from './utils/contentPolicy';
 
+function pickRandomFrom(list: Film[], excludeId?: string | null): Film | null {
+  if (list.length === 0) return null;
+  const candidates = excludeId ? list.filter((f) => f.id !== excludeId) : list;
+  const pool = candidates.length > 0 ? candidates : list;
+  return pool[Math.floor(Math.random() * pool.length)] || null;
+}
+
 export default function App() {
   const store = useCinemaStore({ enableBackgroundCheck: true });
 
@@ -28,13 +35,18 @@ export default function App() {
 
   const handleRandomFilm = useCallback(() => {
     const pool = store.eligibleFilms.filter((f) => f.status !== 'unavailable');
-    const candidates = pool.length > 0 ? pool : store.eligibleFilms;
-    if (candidates.length === 0) return;
-    const other = candidates.filter((f) => f.id !== currentFilmId);
-    const list = other.length > 0 ? other : candidates;
-    const chosen = list[Math.floor(Math.random() * list.length)];
-    playFilmOnStage(chosen);
+    const chosen = pickRandomFrom(pool.length > 0 ? pool : store.eligibleFilms, currentFilmId);
+    if (chosen) playFilmOnStage(chosen);
   }, [store.eligibleFilms, currentFilmId, playFilmOnStage]);
+
+  const handlePickRandomStandby = useCallback(() => {
+    const pool = store.eligibleFilms.filter((f) => f.status !== 'unavailable');
+    const chosen = pickRandomFrom(pool.length > 0 ? pool : store.eligibleFilms, currentFilmId);
+    if (chosen) {
+      setCurrentFilmId(chosen.id);
+      setIsPlaying(false);
+    }
+  }, [store.eligibleFilms, currentFilmId]);
 
   useEffect(() => {
     if (!store.hydrated || handledUrlParamRef.current) return;
@@ -74,15 +86,18 @@ export default function App() {
       return;
     }
 
-    if (store.eligibleFilms.length > 0) {
-      setCurrentFilmId(store.eligibleFilms[0].id);
+    // Startpagina: kies automatisch een willekeurige afspeelbare film bij elk bezoek
+    const randomStart = pickRandomFrom(store.eligibleFilms);
+    if (randomStart) {
+      setCurrentFilmId(randomStart.id);
     }
   }, [store.hydrated, store.films, store.eligibleFilms, store.setFilms, handleRandomFilm]);
 
-  const currentFilm = useMemo(
-    () => store.films.find((f) => f.id === currentFilmId) || store.eligibleFilms[0] || null,
-    [store.films, store.eligibleFilms, currentFilmId]
-  );
+  const currentFilm = useMemo(() => {
+    const exact = store.films.find((f) => f.id === currentFilmId);
+    if (exact) return exact;
+    return store.eligibleFilms[0] || null;
+  }, [store.films, store.eligibleFilms, currentFilmId]);
 
   const handleNextFilm = useCallback(() => {
     if (store.playlistFilms.length > 0) {
@@ -92,12 +107,24 @@ export default function App() {
       return;
     }
     const pool = store.eligibleFilms.filter((f) => f.status !== 'unavailable');
-    const list = pool.length > 0 ? pool : store.eligibleFilms;
-    if (list.length === 0) return;
-    const idx = list.findIndex((f) => f.id === currentFilm?.id);
-    const next = list[(idx + 1) % list.length];
-    playFilmOnStage(next);
+    const chosen = pickRandomFrom(pool.length > 0 ? pool : store.eligibleFilms, currentFilm?.id);
+    if (chosen) playFilmOnStage(chosen);
   }, [store.playlistFilms, store.eligibleFilms, currentFilm?.id, playFilmOnStage]);
+
+  const handleFilmUnplayable = useCallback(
+    async (brokenFilm: Film) => {
+      await store.removeUnplayableFilm(brokenFilm);
+      const remaining = store.eligibleFilms.filter((f) => f.id !== brokenFilm.id);
+      const nextFilm = pickRandomFrom(remaining);
+      if (nextFilm) {
+        playFilmOnStage(nextFilm);
+      } else {
+        setIsPlaying(false);
+        setCurrentFilmId(null);
+      }
+    },
+    [store, playFilmOnStage]
+  );
 
   return (
     <PageShell
@@ -116,11 +143,13 @@ export default function App() {
             if (currentFilm) setIsPlaying(true);
             else handleRandomFilm();
           }}
+          onPickRandom={handlePickRandomStandby}
           onStop={() => setIsPlaying(false)}
           onNext={handleNextFilm}
           onToggleFavorite={store.toggleFavorite}
           onTogglePlaylist={store.togglePlaylist}
           onOpenInfo={(film) => store.setInfoFilmId(film.id)}
+          onFilmUnplayable={handleFilmUnplayable}
         />
       }
     />

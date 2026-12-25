@@ -39,10 +39,6 @@ export const PageShell: React.FC<PageShellProps> = ({
           playlistCount={store.playlistFilms.length}
           favoritesCount={store.favoriteFilms.length}
           platformsCount={store.platforms.filter((p) => p.actief).length}
-          storageMode={store.storageMode}
-          userEmail={store.user?.email || null}
-          isSyncingCloud={store.isSyncingCloud}
-          isCuratorAdmin={store.isCuratorAdmin}
         />
 
         {fullBleedTop}

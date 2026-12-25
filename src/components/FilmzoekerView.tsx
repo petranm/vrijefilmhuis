@@ -22,7 +22,7 @@ interface FilmzoekerViewProps {
   indexedFilms: Film[];
   platforms: Platform[];
   onPlayFilm: (film: Film) => void;
-  onAddFilmToIndex: (film: Film) => Promise<void>;
+  onAddFilmToIndex: (film: Film) => Promise<boolean>;
 }
 
 function buildExternalSearchUrl(platform: Platform, query: string): string {
@@ -166,8 +166,10 @@ export const FilmzoekerView: React.FC<FilmzoekerViewProps> = ({
   };
 
   const handleAdd = async (film: Film) => {
-    await onAddFilmToIndex(film);
-    setAddedIds((prev) => new Set(prev).add(film.id));
+    const ok = await onAddFilmToIndex(film);
+    if (ok) {
+      setAddedIds((prev) => new Set(prev).add(film.id));
+    }
   };
 
   const activePlatforms = useMemo(() => {

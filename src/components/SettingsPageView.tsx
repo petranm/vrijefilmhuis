@@ -276,8 +276,9 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
                 Periodieke Beschikbaarheidscontrole
               </h2>
               <p className="text-sm text-[#b5a795] mt-1 leading-relaxed">
-                Controleert in rustige batches of geïndexeerde Internet Archive-, Wikimedia- en
-                directe videolinks nog bestaan en afspeelbaar zijn.
+                Controleert automatisch en regelmatig of films in de database nog bestaan en echt
+                afspeelbaar zijn. Werkt een film niet meer? Dan wordt die direct automatisch uit de
+                database verwijderd.
               </p>
             </div>
 
@@ -288,7 +289,10 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
                   checked={settings.autoCheckEnabled}
                   onChange={(e) => onUpdateSettings({ autoCheckEnabled: e.target.checked })}
                 />
-                <span>Automatisch op de achtergrond controleren bij verlopen films</span>
+                <span>
+                  Automatisch en periodiek controleren op de achtergrond (onafspeelbare films
+                  worden direct verwijderd)
+                </span>
               </label>
 
               <label className="space-y-1 text-xs text-[#b5a795]">
@@ -517,7 +521,7 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#e2b659] text-[#090706] text-xs font-semibold hover:bg-[#ecd088] whitespace-nowrap cursor-pointer self-start"
                 >
                   <LogIn className="w-3.5 h-3.5" />
-                  <span>Inloggen als curator (Google)</span>
+                  <span>Inloggen als beheerder (Google)</span>
                 </button>
               )}
             </div>
@@ -540,7 +544,7 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
                     : storageMode === 'firebase-connected'
                     ? 'Automatisch actief'
                     : storageMode === 'firebase-readonly'
-                    ? 'Alleen-lezen'
+                    ? 'Alleen kijken'
                     : 'Lokaal (offline)'}
                 </span>
               </div>
@@ -567,7 +571,7 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
               </div>
             </div>
 
-            {/* Curator-account statusregel */}
+            {/* Beheerder-account statusregel */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#b5a795] bg-[#120d0a] border border-[#332922] rounded-lg px-3.5 py-2.5">
               <div className="flex items-center gap-2">
                 {userEmail ? (
@@ -575,13 +579,14 @@ export const SettingsPageView: React.FC<SettingsPageViewProps> = ({
                     <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
                     <span>
                       Ingelogd als <strong className="text-[#f5efe6]">{userEmail}</strong>
-                      {isCuratorAdmin ? ' · Curator-beheer actief' : ''}
+                      {isCuratorAdmin ? ' · Beheerder-toegang actief' : ''}
                     </span>
                   </>
                 ) : (
                   <span>
-                    Bezoekers laden de gedeelde catalogus automatisch uit Firebase. Log eenmalig in
-                    met Google om wijzigingen direct in de cloud bij te werken.
+                    Iedereen kan zonder inloggen films kijken. Log alleen in met Google als
+                    beheerder om wijzigingen en automatische opschoning blijvend in Firebase op te
+                    slaan.
                   </span>
                 )}
               </div>

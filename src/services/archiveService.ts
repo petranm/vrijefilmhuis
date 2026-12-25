@@ -89,6 +89,15 @@ export async function resolveFilmStream(film: Film): Promise<ResolvedStream> {
     try {
       const resp = await fetch(`https://archive.org/metadata/${encodeURIComponent(iaId)}`);
       if (!resp.ok) {
+        if (resp.status === 404 || resp.status === 410) {
+          return {
+            mode: 'none',
+            videoUrl: null,
+            embedUrl: null,
+            tracks: [],
+            resolutionLabel: 'Niet gevonden in archief',
+          };
+        }
         return {
           mode: 'iframe',
           videoUrl: null,
@@ -98,41 +107,48 @@ export async function resolveFilmStream(film: Film): Promise<ResolvedStream> {
         };
       }
       const meta = (await resp.json()) as IAMetadataResponse;
-      if (!meta || meta.is_dark || meta.metadata?.is_dark || !Array.isArray(meta.files)) {
+      const isEmpty = !meta || Object.keys(meta).length === 0;
+      const isDark = Boolean(meta?.is_dark || meta?.metadata?.is_dark);
+      if (isEmpty || isDark || !Array.isArray(meta.files) || meta.files.length === 0) {
         return {
-          mode: 'iframe',
+          mode: 'none',
           videoUrl: null,
-          embedUrl,
+          embedUrl: null,
           tracks: [],
-          resolutionLabel: 'Archive Embed (metadata onvolledig)',
+          resolutionLabel: 'Item bestaat niet meer of is niet beschikbaar',
         };
       }
 
-      // Filter playable H.264 / MPEG4 .mp4 files
-      const mp4Candidates = meta.files
+      // Filter playable H.264 / MPEG4 .mp4 (and fallback .webm/.ogv) files
+      const playableCandidates = meta.files
         .filter((f) => {
           const name = (f.name || '').toLowerCase();
-          const fmt = (f.format || '').toLowerCase();
-          if (!name.endsWith('.mp4')) return false;
+          if (!/\.(mp4|m4v|webm|ogv)$/.test(name)) return false;
           if (name.includes('preview') || name.includes('sample') || name.includes('_thumbs')) {
             return false;
           }
           const sizeBytes = Number(f.size || 0);
           if (sizeBytes > 0 && sizeBytes < 120_000) return false;
-          return fmt.includes('h.264') || fmt.includes('mpeg4') || name.endsWith('.mp4');
+          return true;
         })
-        .map((f) => ({
-          name: f.name || '',
-          format: f.format || 'MP4',
-          size: Number(f.size || Number.MAX_SAFE_INTEGER),
-          isH264:
-            (f.format || '').toLowerCase().includes('h.264') ||
-            (f.format || '').toLowerCase().includes('512kb') ||
-            (f.format || '').toLowerCase().includes('mpeg4'),
-        }))
-        // Prefer H.264/MPEG4 and smallest file size for fast start on desktop + iPad
+        .map((f) => {
+          const name = f.name || '';
+          const lower = name.toLowerCase();
+          const fmt = (f.format || '').toLowerCase();
+          return {
+            name,
+            format: f.format || 'MP4',
+            size: Number(f.size || Number.MAX_SAFE_INTEGER),
+            isMp4: lower.endsWith('.mp4') || lower.endsWith('.m4v'),
+            isH264:
+              lower.endsWith('.mp4') &&
+              (fmt.includes('h.264') || fmt.includes('512kb') || fmt.includes('mpeg4')),
+          };
+        })
+        // Prefer H.264 MP4, then any MP4, then smallest size for fast start on desktop + iPad
         .sort((a, b) => {
           if (a.isH264 !== b.isH264) return a.isH264 ? -1 : 1;
+          if (a.isMp4 !== b.isMp4) return a.isMp4 ? -1 : 1;
           return a.size - b.size;
         });
 
@@ -182,8 +198,8 @@ export async function resolveFilmStream(film: Film): Promise<ResolvedStream> {
         }
       }
 
-      if (mp4Candidates.length > 0) {
-        const chosen = mp4Candidates[0];
+      if (playableCandidates.length > 0) {
+        const chosen = playableCandidates[0];
         const videoUrl = `https://archive.org/download/${encodeURIComponent(iaId)}/${encodeURIComponent(
           chosen.name
         ).replace(/%2F/g, '/')}`;
@@ -200,12 +216,13 @@ export async function resolveFilmStream(film: Film): Promise<ResolvedStream> {
         };
       }
 
+      // No browser-playable video file exists in this Internet Archive item
       return {
-        mode: 'iframe',
+        mode: 'none',
         videoUrl: null,
-        embedUrl,
+        embedUrl: null,
         tracks: [],
-        resolutionLabel: 'Internet Archive Embed',
+        resolutionLabel: 'Geen afspeelbaar videobestand gevonden',
       };
     } catch {
       return {
@@ -239,7 +256,7 @@ export async function resolveFilmStream(film: Film): Promise<ResolvedStream> {
 }
 
 /**
- * Checks whether a single film is still online and playable.
+ * Checks whether a single film still exists AND has a browser-playable video stream.
  */
 export async function checkFilmAvailability(film: Film): Promise<{
   status: FilmStatus;
@@ -248,7 +265,7 @@ export async function checkFilmAvailability(film: Film): Promise<{
 }> {
   const iaId = extractIAIdentifier(film);
 
-  // Internet Archive check via official metadata endpoint
+  // Internet Archive check via official metadata endpoint: must exist, not be dark, and contain playable video
   if (iaId) {
     try {
       const resp = await fetch(`https://archive.org/metadata/${encodeURIComponent(iaId)}`);
@@ -263,11 +280,17 @@ export async function checkFilmAvailability(film: Film): Promise<{
       const isEmpty = !data || Object.keys(data).length === 0;
       const isDark = Boolean(data?.is_dark || data?.metadata?.is_dark);
       const files = Array.isArray(data?.files) ? data.files : [];
-      const hasMedia = files.some((f) =>
-        /\.(mp4|ogv|ogg|webm|mkv|avi|mpeg|mpg|mov)$/i.test(f.name || '')
-      );
+      const hasPlayableVideo = files.some((f) => {
+        const name = (f.name || '').toLowerCase();
+        if (!/\.(mp4|m4v|webm|ogv)$/.test(name)) return false;
+        if (name.includes('preview') || name.includes('sample') || name.includes('_thumbs')) {
+          return false;
+        }
+        const sz = Number(f.size || 0);
+        return sz === 0 || sz >= 120_000;
+      });
 
-      if (isEmpty || isDark || files.length === 0 || !hasMedia) {
+      if (isEmpty || isDark || files.length === 0 || !hasPlayableVideo) {
         return { status: 'unavailable', httpStatus: resp.status, outcome: 'unavailable' };
       }
       return { status: 'active', httpStatus: resp.status, outcome: 'active' };

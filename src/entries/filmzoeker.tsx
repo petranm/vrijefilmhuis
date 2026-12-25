@@ -16,10 +16,7 @@ function FilmzoekerPage() {
         indexedFilms={store.films}
         platforms={store.platforms}
         onPlayFilm={navigateToPlay}
-        onAddFilmToIndex={async (film) => {
-          await store.saveFilm(film);
-          store.showToast(`"${film.title}" toegevoegd aan de filmindex.`);
-        }}
+        onAddFilmToIndex={store.addFilmWithVerification}
       />
     </PageShell>
   );
